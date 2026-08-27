@@ -1,0 +1,21 @@
+[package]
+name = "sem-pdf"
+description = "PDF to semantic Document: adaptive strategy with reading-order reconstruction."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = ["lopdf-backend"]
+lopdf-backend = ["dep:lopdf"]
+ocr = []
+
+[dependencies]
+sem-core = { workspace = true }
+sem-text = { workspace = true }
+lopdf = { workspace = true, optional = true }
+url = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

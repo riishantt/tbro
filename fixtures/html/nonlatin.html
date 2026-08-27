@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head><meta charset="utf-8"><title>所有权</title>
+<meta name="author" content="阿达·洛芙莱斯"></head>
+<body>
+  <header><nav><a href="/">首页</a><a href="/wenzhang">文章</a></nav></header>
+  <main><article>
+    <h1>所有权</h1>
+    <p>Rust 使用所有权来管理内存，而不需要垃圾回收器。所有权规则在编译时检查，因此运行时
+       没有任何额外开销，这也是它能同时保证安全与性能的原因。</p>
+    <p>每个值都有唯一的所有者。当所有者离开作用域时，这个值会被自动释放。正是这条简单的
+       规则，保证了程序的内存安全。</p>
+
+    <h2>借用</h2>
+    <p>借用让你在不获取所有权的情况下使用一个值。引用可以是任意多个不可变引用，或者同一
+       时刻只有一个可变引用。</p>
+    <p>这条限制在编译期就阻止了数据竞争，而数据竞争是并发编程中最难排查的问题之一。</p>
+
+    <h2>生命周期</h2>
+    <p>生命周期告诉编译器一个引用可以保持有效多久。大多数情况下编译器可以自行推导，你不
+       需要显式写出来。</p>
+    <p>更多细节请阅读<a href="/jieyong">借用这一章</a>。</p>
+  </article></main>
+
+  <aside>
+    <h3>搜索</h3>
+    <form action="/搜索" method="get">
+      <label for="q">搜索</label><input id="q" name="q"><button type="submit">搜索</button>
+    </form>
+  </aside>
+</body></html>

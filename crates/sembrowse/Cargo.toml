@@ -1,0 +1,43 @@
+[package]
+name = "sembrowse"
+description = "A semantic terminal web browser."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+default-run = "sembrowse"
+
+[[bin]]
+name = "sembrowse"
+path = "src/main.rs"
+
+[dependencies]
+sem-core = { workspace = true }
+sem-text = { workspace = true }
+sem-net = { workspace = true }
+sem-html = { workspace = true }
+sem-doc = { workspace = true }
+sem-pdf = { workspace = true }
+sem-classify = { workspace = true }
+sem-store = { workspace = true }
+sem-config = { workspace = true }
+sem-engine = { workspace = true }
+sem-ui = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+clap_complete = { workspace = true }
+clap_mangen = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+crossterm = { workspace = true }
+url = { workspace = true }
+serde_json = { workspace = true }
+image = { workspace = true }
+base64 = { workspace = true }
+futures-util = { workspace = true }
+ratatui = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

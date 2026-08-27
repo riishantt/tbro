@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Desk lamps</title></head>
+<body>
+  <main>
+    <h1>Desk lamps</h1>
+    <form action="/browse" method="get">
+      <label for="max">Maximum price</label><input id="max" type="number" name="max">
+      <label for="brand">Brand</label>
+      <select id="brand" name="brand"><option value="">Any</option><option value="a">Acme</option></select>
+      <label><input type="checkbox" name="stock"> In stock only</label>
+      <button type="submit">Apply filters</button>
+    </form>
+    <ul class="products">
+      <li><a href="/p/1">Anglepoise Original 1227</a> <span class="price">$249.00</span> <span class="meta">4.6 stars, 312 reviews</span></li>
+      <li><a href="/p/2">Jieldé Loft D9</a> <span class="price">$389.00</span> <span class="meta">4.8 stars, 87 reviews</span></li>
+      <li><a href="/p/3">Artemide Tolomeo</a> <span class="price">$305.00</span> <span class="meta">4.7 stars, 540 reviews</span></li>
+      <li><a href="/p/4">Louis Poulsen AJ</a> <span class="price">$725.00</span> <span class="meta">4.9 stars, 44 reviews</span></li>
+      <li><a href="/p/5">Wästberg w127</a> <span class="price">$460.00</span> <span class="meta">4.5 stars, 21 reviews</span></li>
+      <li><a href="/p/6">Flos Kelvin LED</a> <span class="price">$399.00</span> <span class="meta">4.4 stars, 133 reviews</span></li>
+    </ul>
+    <nav class="pagination"><a href="/browse?page=2" rel="next">Next</a></nav>
+  </main>
+</body></html>

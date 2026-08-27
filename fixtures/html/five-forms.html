@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>A page with five forms</title></head>
+<body>
+  <header>
+    <form action="/search" method="get">
+      <label for="q">Search</label>
+      <input id="q" type="search" name="q">
+      <button type="submit">Search</button>
+    </form>
+  </header>
+
+  <main>
+    <h1>A page with five forms</h1>
+    <p>This page exists to exercise form extraction, labelling, and intent inference.</p>
+    <p>It has a login, a search, a newsletter, a comment box, and a filter.</p>
+    <p>Each should be grouped separately with a human label and no numeric names.</p>
+
+    <form action="/session" method="post">
+      <label for="email">Email address</label>
+      <input id="email" type="email" name="email" required>
+      <label for="password">Password</label>
+      <input id="password" type="password" name="password" required>
+      <input type="hidden" name="csrf_token" value="tok-12345">
+      <button type="submit" name="do" value="login">Sign in</button>
+    </form>
+
+    <form action="/subscribe" method="post">
+      <label for="news">Your email</label>
+      <input id="news" type="email" name="email">
+      <button type="submit">Subscribe</button>
+    </form>
+
+    <form action="/comment" method="post">
+      <label for="body">Comment</label>
+      <textarea id="body" name="body"></textarea>
+      <button type="submit">Post comment</button>
+    </form>
+
+    <form action="/browse" method="get">
+      <fieldset>
+        <legend>Refine results</legend>
+        <label for="brand">Brand</label>
+        <select id="brand" name="brand"><option value="a">Acme</option><option value="b" selected>Beta</option></select>
+        <label><input type="checkbox" name="in_stock" checked> In stock</label>
+        <label><input type="radio" name="sort" value="price" checked> Price</label>
+        <label><input type="radio" name="sort" value="name"> Name</label>
+      </fieldset>
+      <button type="submit">Apply filters</button>
+    </form>
+  </main>
+</body></html>

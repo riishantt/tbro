@@ -1,0 +1,30 @@
+[package]
+name = "sem-net"
+description = "HTTP client, cookie jar, cache, content filtering, downloads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sem-core = { workspace = true }
+sem-config = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+cookie = { workspace = true }
+adblock = { workspace = true }
+encoding_rs = { workspace = true }
+bytes = { workspace = true }
+futures-util = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+percent-encoding = { workspace = true }
+flate2 = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

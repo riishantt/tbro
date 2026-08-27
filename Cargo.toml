@@ -1,0 +1,139 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sem-core",
+    "crates/sem-text",
+    "crates/sem-net",
+    "crates/sem-html",
+    "crates/sem-pdf",
+    "crates/sem-doc",
+    "crates/sem-classify",
+    "crates/sem-store",
+    "crates/sem-config",
+    "crates/sem-engine",
+    "crates/sem-ui",
+    "crates/sem-plugin",
+    "crates/sembrowse",
+    "xtask",
+]
+
+# The workspace root is a package too (it hosts the cross-crate integration tests), so
+# without this `cargo build` would build only that and skip the browser.
+default-members = [
+    "crates/sem-core",
+    "crates/sem-text",
+    "crates/sem-net",
+    "crates/sem-html",
+    "crates/sem-pdf",
+    "crates/sem-doc",
+    "crates/sem-classify",
+    "crates/sem-store",
+    "crates/sem-config",
+    "crates/sem-engine",
+    "crates/sem-ui",
+    "crates/sem-plugin",
+    "crates/sembrowse",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/rishant/sembrowse"
+authors = ["SemBrowse contributors"]
+
+[workspace.dependencies]
+# --- internal ---
+sem-core     = { path = "crates/sem-core" }
+sem-text     = { path = "crates/sem-text" }
+sem-net      = { path = "crates/sem-net" }
+sem-html     = { path = "crates/sem-html" }
+sem-pdf      = { path = "crates/sem-pdf" }
+sem-doc      = { path = "crates/sem-doc" }
+sem-classify = { path = "crates/sem-classify" }
+sem-store    = { path = "crates/sem-store" }
+sem-config   = { path = "crates/sem-config" }
+sem-engine   = { path = "crates/sem-engine" }
+sem-ui       = { path = "crates/sem-ui" }
+sem-plugin   = { path = "crates/sem-plugin" }
+
+# --- external ---
+tokio          = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "process"] }
+reqwest        = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "deflate", "http2", "stream", "charset"] }
+url            = { version = "2", features = ["serde"] }
+cookie         = { version = "0.18", features = ["percent-encode"] }
+adblock        = { version = "0.13", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+html5ever      = "0.39"
+encoding_rs    = "0.8"
+pulldown-cmark = { version = "0.12", default-features = false }
+feed-rs        = "2"
+lopdf           = "0.36"
+image          = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
+ratatui        = "0.29"
+crossterm      = { version = "0.28", features = ["event-stream"] }
+unicode-width         = "0.2"
+unicode-segmentation  = "1"
+unicode-bidi          = "0.3"
+unicode-normalization = "0.1"
+xi-unicode            = "0.3"
+rusqlite       = { version = "0.32", features = ["bundled", "chrono"] }
+serde          = { version = "1", features = ["derive"] }
+serde_json     = "1"
+toml           = "0.8"
+directories    = "5"
+thiserror      = "2"
+anyhow         = "1"
+tracing        = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+clap           = { version = "4", features = ["derive"] }
+clap_complete  = "4"
+clap_mangen    = "0.2"
+bytes          = "1"
+percent-encoding = "2"
+base64         = "0.22"
+sha2           = "0.10"
+flate2         = "1"
+libc           = "0.2"
+futures-util   = "0.3"
+tempfile       = "3"
+insta          = { version = "1", features = ["yaml", "json"] }
+proptest       = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+
+# The workspace root is also a package, so the cross-crate integration tests in `tests/`
+# can depend on every crate at once. §28 asks for HTML → tree → render, form → submit,
+# and the hostile suite; each of those spans layers that no single crate can test alone.
+[package]
+name = "sembrowse-tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dev-dependencies]
+sem-core = { workspace = true }
+sem-text = { workspace = true }
+sem-net = { workspace = true }
+sem-html = { workspace = true }
+sem-doc = { workspace = true }
+sem-pdf = { workspace = true }
+sem-classify = { workspace = true }
+sem-store = { workspace = true }
+sem-config = { workspace = true }
+sem-engine = { workspace = true }
+sem-ui = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+tempfile = { workspace = true }
+rusqlite = { workspace = true }

@@ -1,0 +1,11 @@
+[package]
+name = "sem-plugin"
+description = "Plugin trait definitions. v1 defines the surface; no loading yet."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sem-core = { workspace = true }

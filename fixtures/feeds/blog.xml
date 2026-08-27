@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel>
+  <title>The Rust Blog</title>
+  <link>https://blog.test/</link>
+  <description>Notes on systems programming.</description>
+  <item>
+    <title>Announcing Rust 1.80</title>
+    <link>https://blog.test/1-80</link>
+    <pubDate>Mon, 04 Mar 2024 10:00:00 GMT</pubDate>
+    <description>&lt;p&gt;The Rust team is happy to announce a new version.&lt;/p&gt;&lt;p&gt;It includes several improvements.&lt;/p&gt;</description>
+  </item>
+  <item>
+    <title>Ownership revisited</title>
+    <link>https://blog.test/ownership-revisited</link>
+    <pubDate>Tue, 05 Mar 2024 10:00:00 GMT</pubDate>
+    <description>A second look at the ownership model and what it buys you.</description>
+  </item>
+  <item>
+    <title>The borrow checker in 2024</title>
+    <link>https://blog.test/borrow-2024</link>
+    <description>What changed, and what did not.</description>
+  </item>
+</channel></rss>

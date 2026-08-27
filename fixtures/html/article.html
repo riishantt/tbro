@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Understanding Ownership in Rust</title>
+  <meta name="author" content="Ada Lovelace">
+  <meta property="article:published_time" content="2024-03-04T09:00:00Z">
+  <link rel="canonical" href="https://blog.test/ownership">
+  <link rel="alternate" type="application/rss+xml" href="/feed.xml">
+</head>
+<body>
+  <div id="cookie-consent">We value your privacy. Accept all cookies?</div>
+  <header><nav><a href="/">Home</a><a href="/archive">Archive</a><a href="/about">About</a></nav></header>
+  <div class="ad-slot"><a href="https://ads.test/x">Buy now — limited offer!</a></div>
+
+  <main>
+    <article>
+      <h1>Understanding Ownership in Rust</h1>
+      <p>Rust uses <strong>ownership</strong> to manage memory without a garbage collector.
+         The rules are checked at compile time, so there is no runtime cost.</p>
+
+      <figure>
+        <img src="/img/ownership.png" alt="A diagram of ownership moving between scopes" width="800" height="400">
+        <figcaption>Figure 1. Ownership moves when a value is assigned.</figcaption>
+      </figure>
+
+      <p>Every value has a single owner. When the owner goes out of scope, the value is dropped.</p>
+
+      <h2>The three rules</h2>
+      <ol>
+        <li>Each value in Rust has an owner.</li>
+        <li>There can only be one owner at a time.</li>
+        <li>When the owner goes out of scope, the value is dropped.</li>
+      </ol>
+
+      <h2>Borrowing</h2>
+      <p>Borrowing lets you use a value without taking ownership of it. See
+         <a href="/borrowing">the borrowing chapter</a> for the details.</p>
+
+      <pre><code class="language-rust">fn main() {
+    let s = String::from("hello");
+    takes_ownership(s);
+}</code></pre>
+
+      <blockquote cite="https://doc.rust-lang.org/book/">
+        <p>Ownership is Rust's most unique feature.</p>
+      </blockquote>
+
+      <table>
+        <caption>Comparison</caption>
+        <thead><tr><th>Language</th><th>Memory model</th></tr></thead>
+        <tbody>
+          <tr><td>Rust</td><td>Ownership</td></tr>
+          <tr><td>Go</td><td>Garbage collection</td></tr>
+        </tbody>
+      </table>
+    </article>
+  </main>
+
+  <aside class="related-posts"><h3>You may also like</h3><a href="/x">Another post</a></aside>
+  <div class="newsletter-modal"><p>Subscribe to our newsletter!</p></div>
+  <footer><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer>
+  <img src="/track.gif" width="1" height="1">
+</body>
+</html>

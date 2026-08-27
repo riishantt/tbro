@@ -1,0 +1,17 @@
+[package]
+name = "sem-doc"
+description = "Markdown, plain text, and RSS/Atom to semantic Document."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sem-core = { workspace = true }
+sem-text = { workspace = true }
+pulldown-cmark = { workspace = true }
+feed-rs = { workspace = true }
+url = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }

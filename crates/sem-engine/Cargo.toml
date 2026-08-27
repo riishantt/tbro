@@ -1,0 +1,29 @@
+[package]
+name = "sem-engine"
+description = "Browser state, tabs, navigation, command dispatch, event loop."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sem-core = { workspace = true }
+sem-text = { workspace = true }
+sem-net = { workspace = true }
+sem-html = { workspace = true }
+sem-doc = { workspace = true }
+sem-pdf = { workspace = true }
+sem-classify = { workspace = true }
+sem-store = { workspace = true }
+sem-config = { workspace = true }
+sem-plugin = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }

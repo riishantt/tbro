@@ -1,0 +1,20 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+sem-core = { workspace = true }
+sem-html = { workspace = true }
+sem-doc = { workspace = true }
+sem-classify = { workspace = true }
+sem-net = { workspace = true }
+sem-config = { workspace = true }
+sem-engine = { workspace = true }
+sem-ui = { workspace = true }
+tokio = { workspace = true }
+anyhow = { workspace = true }
+url = { workspace = true }
+serde_json = { workspace = true }

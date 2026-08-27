@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Thread: ownership questions</title></head>
+<body><main>
+  <h1>Thread: ownership questions</h1>
+  <div class="thread">
+    <div class="message"><span class="author">ada</span><time datetime="2024-03-04T09:00">09:00</time>
+      <p>Why does the borrow checker reject this?</p></div>
+    <div class="message"><span class="author">alan</span><time datetime="2024-03-04T09:05">09:05</time>
+      <p>Because the value is moved on the previous line.</p></div>
+    <div class="message"><span class="author">ada</span><time datetime="2024-03-04T09:09">09:09</time>
+      <p>That makes sense, thank you.</p></div>
+    <div class="message"><span class="author">grace</span><time datetime="2024-03-04T09:20">09:20</time>
+      <p>You can also borrow it instead of moving it.</p></div>
+  </div>
+  <form action="/reply" method="post">
+    <label for="r">Reply</label><textarea id="r" name="body"></textarea>
+    <button type="submit">Post comment</button>
+  </form>
+</main></body></html>

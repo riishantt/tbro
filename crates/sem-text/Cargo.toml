@@ -1,0 +1,17 @@
+[package]
+name = "sem-text"
+description = "Unicode-correct terminal text: width, segmentation, line breaking, bidi."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sem-core = { workspace = true }
+unicode-width = { workspace = true }
+unicode-segmentation = { workspace = true }
+unicode-bidi = { workspace = true }
+unicode-normalization = { workspace = true }
+xi-unicode = { workspace = true }
+serde = { workspace = true }

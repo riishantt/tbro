@@ -1,0 +1,23 @@
+[package]
+name = "sem-ui"
+description = "ratatui rendering, panes, focus, themes, image protocols."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+sem-core = { workspace = true }
+sem-text = { workspace = true }
+sem-config = { workspace = true }
+sem-engine = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+image = { workspace = true }
+base64 = { workspace = true }
+unicode-width = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+url = { workspace = true }
+sem-net = { workspace = true }

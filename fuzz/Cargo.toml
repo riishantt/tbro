@@ -1,0 +1,75 @@
+# Not a workspace member: `cargo-fuzz` builds these with a sanitizer on nightly, and
+# pulling that into the normal workspace would make `cargo build` need nightly too.
+[workspace]
+
+[package]
+name = "sembrowse-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+url = "2"
+sem-core = { path = "../crates/sem-core" }
+sem-net = { path = "../crates/sem-net" }
+sem-html = { path = "../crates/sem-html" }
+sem-pdf = { path = "../crates/sem-pdf" }
+sem-doc = { path = "../crates/sem-doc" }
+sem-classify = { path = "../crates/sem-classify" }
+
+[[bin]]
+name = "sanitizer"
+path = "fuzz_targets/sanitizer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "html"
+path = "fuzz_targets/html.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "extract"
+path = "fuzz_targets/extract.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pdf"
+path = "fuzz_targets/pdf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "url"
+path = "fuzz_targets/url.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "cookies"
+path = "fuzz_targets/cookies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "document"
+path = "fuzz_targets/document.rs"
+test = false
+doc = false
+bench = false
+
+# Fuzzing an unoptimised parser mostly measures the parser being unoptimised.
+[profile.release]
+debug = 1

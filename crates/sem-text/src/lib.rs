@@ -19,6 +19,11 @@
     clippy::missing_panics_doc,
     clippy::must_use_candidate
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // lookup tables over Unicode categories
+    clippy::match_same_arms,
+)]
 
 pub mod bidi;
 pub mod cursor;
@@ -31,6 +36,6 @@ pub use cursor::TextCursor;
 pub use search::{contains_folded, find_all, fold};
 pub use width::{
     char_width, display_width, floor_boundary, grapheme_count, grapheme_width, graphemes,
-    pad_to_width, take_width, truncate_to_width,
+    pad_to_width, scroll_window, take_width, truncate_to_width,
 };
 pub use wrap::{preformatted_lines, wrap_spans, wrap_str, LineSpan, WrapOptions, WrappedLine};

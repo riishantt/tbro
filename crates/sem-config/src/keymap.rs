@@ -72,11 +72,16 @@ impl Keymap {
                 // An empty action means "unbind", which is how a user removes a default.
                 continue;
             }
-            let seq = KeyChord::parse_sequence(seq_str)
-                .map_err(|source| KeymapError::Key { seq: seq_str.clone(), source })?;
+            let seq = KeyChord::parse_sequence(seq_str).map_err(|source| KeymapError::Key {
+                seq: seq_str.clone(),
+                source,
+            })?;
             bindings.insert(seq, action.trim().to_string());
         }
-        let map = Self { bindings, allow_prefix_timeout };
+        let map = Self {
+            bindings,
+            allow_prefix_timeout,
+        };
         map.validate()?;
         Ok(map)
     }
@@ -95,9 +100,18 @@ impl Keymap {
         bind("gh", "home");
         bind("gr", "feed");
         bind("gb", "back");
-        bind("gf", "forward");
+        bind("gf", "focus-mode");
+        // Forward moves up one shifted key so that `gf` can be focus mode. Back stays on
+        // `gb`, which is the one of the pair people actually reach for.
+        bind("gF", "forward");
         bind("gg", "top");
         bind("G", "bottom");
+
+        bind("gi", "view-image");
+
+        // c — chat
+        bind("gc", "chat");
+        bind("gk", "chat-clear");
 
         // h — history
         bind("hh", "history");
@@ -124,10 +138,15 @@ impl Keymap {
         bind("]]", "page-next");
         bind("[[", "page-prev");
 
-        // z — panes
+        // z — panes and the zapper
         bind("zi", "toggle-inputs");
         bind("zl", "toggle-links");
         bind("zz", "toggle-single-pane");
+        // `zx` for the picker: `x` is the delete key everywhere else in this keymap, and
+        // the whole `z` family is already "change what I can see".
+        bind("zx", "zap");
+        bind("zX", "zap-reset");
+        bind("zL", "zap-list");
 
         // y — yank
         bind("yy", "yank-url");
@@ -224,7 +243,11 @@ impl Keymap {
         let keys: Vec<&Vec<KeyChord>> = self.bindings.keys().collect();
         for (i, a) in keys.iter().enumerate() {
             for b in keys.iter().skip(i + 1) {
-                let (short, long) = if a.len() < b.len() { (*a, *b) } else { (*b, *a) };
+                let (short, long) = if a.len() < b.len() {
+                    (*a, *b)
+                } else {
+                    (*b, *a)
+                };
                 if short.len() < long.len() && long.starts_with(short) {
                     return Err(KeymapError::Ambiguous {
                         prefix: format_sequence(short),
@@ -247,12 +270,16 @@ impl Keymap {
     /// True when `seq` is a prefix of at least one binding but not a binding itself.
     #[must_use]
     pub fn is_prefix(&self, seq: &[KeyChord]) -> bool {
-        self.bindings.keys().any(|k| k.len() > seq.len() && k.starts_with(seq))
+        self.bindings
+            .keys()
+            .any(|k| k.len() > seq.len() && k.starts_with(seq))
     }
 
     /// All bindings, for the help page.
     pub fn iter(&self) -> impl Iterator<Item = (String, &str)> {
-        self.bindings.iter().map(|(k, v)| (format_sequence(k), v.as_str()))
+        self.bindings
+            .iter()
+            .map(|(k, v)| (format_sequence(k), v.as_str()))
     }
 
     /// Keys bound to a given action, for showing hints in the UI.
@@ -388,11 +415,24 @@ impl KeySequence {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use crate::keys::Key;
 
     fn raw(pairs: &[(&str, &str)]) -> RawKeymap {
-        pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
     }
 
     #[test]
@@ -416,8 +456,14 @@ mod tests {
     #[test]
     fn bracket_pair_is_rejected_by_default_and_allowed_on_opt_in() {
         let pair = raw(&[("]", "tab-next"), ("]]", "page-next")]);
-        assert!(Keymap::from_raw(&pair).is_err(), "strict mode must reject the collision");
-        assert!(Keymap::from_raw_with(&pair, true).is_ok(), "opt-in must permit it");
+        assert!(
+            Keymap::from_raw(&pair).is_err(),
+            "strict mode must reject the collision"
+        );
+        assert!(
+            Keymap::from_raw_with(&pair, true).is_ok(),
+            "opt-in must permit it"
+        );
     }
 
     #[test]
@@ -426,9 +472,15 @@ mod tests {
             Keymap::from_raw_with(&raw(&[("]", "tab-next"), ("]]", "page-next")]), true).unwrap();
         let mut seq = KeySequence::new();
         // First `]` waits rather than firing, because `]]` might still arrive.
-        assert_eq!(seq.feed(&map, KeyChord::char(']')), KeyOutcome::Pending("]".into()));
+        assert_eq!(
+            seq.feed(&map, KeyChord::char(']')),
+            KeyOutcome::Pending("]".into())
+        );
         // A second `]` completes the longer binding.
-        assert_eq!(seq.feed(&map, KeyChord::char(']')), KeyOutcome::Action("page-next".into()));
+        assert_eq!(
+            seq.feed(&map, KeyChord::char(']')),
+            KeyOutcome::Action("page-next".into())
+        );
         // Whereas a timeout fires the shorter one.
         seq.feed(&map, KeyChord::char(']'));
         assert_eq!(seq.timeout(&map), KeyOutcome::Action("tab-next".into()));
@@ -437,17 +489,32 @@ mod tests {
     #[test]
     fn default_tab_bindings_use_vims_own_gt() {
         let map = Keymap::default_validated();
-        assert_eq!(map.action(&KeyChord::parse_sequence("gt").unwrap()), Some("tab-next"));
-        assert_eq!(map.action(&KeyChord::parse_sequence("gT").unwrap()), Some("tab-prev"));
-        assert_eq!(map.action(&KeyChord::parse_sequence("]]").unwrap()), Some("page-next"));
+        assert_eq!(
+            map.action(&KeyChord::parse_sequence("gt").unwrap()),
+            Some("tab-next")
+        );
+        assert_eq!(
+            map.action(&KeyChord::parse_sequence("gT").unwrap()),
+            Some("tab-prev")
+        );
+        assert_eq!(
+            map.action(&KeyChord::parse_sequence("]]").unwrap()),
+            Some("page-next")
+        );
     }
 
     #[test]
     fn two_key_sequence_fires_on_the_second_key() {
         let map = Keymap::from_raw(&raw(&[("go", "open"), ("gs", "search")])).unwrap();
         let mut seq = KeySequence::new();
-        assert_eq!(seq.feed(&map, KeyChord::char('g')), KeyOutcome::Pending("g".into()));
-        assert_eq!(seq.feed(&map, KeyChord::char('o')), KeyOutcome::Action("open".into()));
+        assert_eq!(
+            seq.feed(&map, KeyChord::char('g')),
+            KeyOutcome::Pending("g".into())
+        );
+        assert_eq!(
+            seq.feed(&map, KeyChord::char('o')),
+            KeyOutcome::Action("open".into())
+        );
         assert!(seq.is_idle());
     }
 
@@ -466,8 +533,15 @@ mod tests {
         let mut seq = KeySequence::new();
         seq.feed(&map, KeyChord::char('5'));
         assert_eq!(seq.count(), 5);
-        assert_eq!(seq.feed(&map, KeyChord::char('j')), KeyOutcome::Action("scroll-down".into()));
-        assert_eq!(seq.count(), 5, "count survives until the caller consumes it");
+        assert_eq!(
+            seq.feed(&map, KeyChord::char('j')),
+            KeyOutcome::Action("scroll-down".into())
+        );
+        assert_eq!(
+            seq.count(),
+            5,
+            "count survives until the caller consumes it"
+        );
         seq.reset();
         assert_eq!(seq.count(), 1);
     }
@@ -486,7 +560,10 @@ mod tests {
     fn leading_zero_is_not_a_count() {
         let map = Keymap::from_raw(&raw(&[("0", "line-start")])).unwrap();
         let mut seq = KeySequence::new();
-        assert_eq!(seq.feed(&map, KeyChord::char('0')), KeyOutcome::Action("line-start".into()));
+        assert_eq!(
+            seq.feed(&map, KeyChord::char('0')),
+            KeyOutcome::Action("line-start".into())
+        );
     }
 
     #[test]
@@ -516,7 +593,10 @@ mod tests {
     fn keys_for_action_supports_help_display() {
         let map = Keymap::default_validated();
         assert!(map.keys_for("quit").contains(&"q".to_string()));
-        assert!(map.keys_for("scroll-down").len() >= 2, "j and <Down> both scroll");
+        assert!(
+            map.keys_for("scroll-down").len() >= 2,
+            "j and <Down> both scroll"
+        );
     }
 
     #[test]

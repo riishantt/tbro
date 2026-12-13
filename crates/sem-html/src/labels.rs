@@ -16,47 +16,51 @@ use sem_core::{FieldKind, Inference, InferenceSource};
 pub fn infer_label(dom: &Dom, field: NodeRef, kind: FieldKind) -> Inference<String> {
     // 1. `<label for>` or a wrapping `<label>`.
     if let Some(text) = explicit_label(dom, field) {
-        return finish(text, InferenceSource::ExplicitLabel);
+        return finish(&text, InferenceSource::ExplicitLabel);
     }
     // 2. `aria-label`.
     if let Some(text) = attr_text(dom, field, "aria-label") {
-        return finish(text, InferenceSource::AriaLabel);
+        return finish(&text, InferenceSource::AriaLabel);
     }
     // 3. `aria-labelledby`.
     if let Some(text) = labelled_by(dom, field) {
-        return finish(text, InferenceSource::AriaLabelledBy);
+        return finish(&text, InferenceSource::AriaLabelledBy);
     }
     // 4. `title`.
     if let Some(text) = attr_text(dom, field, "title") {
-        return finish(text, InferenceSource::TitleAttr);
+        return finish(&text, InferenceSource::TitleAttr);
     }
     // 5. `placeholder`.
     if let Some(text) = attr_text(dom, field, "placeholder") {
-        return finish(text, InferenceSource::Placeholder);
+        return finish(&text, InferenceSource::Placeholder);
     }
     // 6. Nearest preceding text inside the same form group.
     if let Some(text) = preceding_text(dom, field) {
-        return finish(text, InferenceSource::NearbyText);
+        return finish(&text, InferenceSource::NearbyText);
     }
     // 7. Enclosing `<legend>` or section heading.
     if let Some(text) = enclosing_heading(dom, field) {
-        return finish(text, InferenceSource::EnclosingHeading);
+        return finish(&text, InferenceSource::EnclosingHeading);
     }
     // 8. `name` or `id`, de-camel-cased and title-cased.
     let node = dom.node(field);
     if let Some(raw) = node.attr("name").or_else(|| node.attr("id")) {
         let humanized = humanize(raw);
         if !humanized.trim().is_empty() {
-            return finish(humanized, InferenceSource::NameAttribute);
+            return finish(&humanized, InferenceSource::NameAttribute);
         }
     }
     // 9. Last resort. Confidence below 0.3 so the UI can flag it.
-    Inference::with_confidence(format!("{} field", kind.noun()), InferenceSource::Fallback, 0.25)
+    Inference::with_confidence(
+        format!("{} field", kind.noun()),
+        InferenceSource::Fallback,
+        0.25,
+    )
 }
 
 /// Trim, collapse, cap length, and penalise weak candidates.
-fn finish(text: String, source: InferenceSource) -> Inference<String> {
-    let cleaned = clean(&text);
+fn finish(text: &str, source: InferenceSource) -> Inference<String> {
+    let cleaned = clean(text);
     let mut inf = Inference::new(cleaned.clone(), source);
 
     // A very long "label" is a paragraph that happened to sit nearby, not a label.
@@ -78,7 +82,11 @@ fn finish(text: String, source: InferenceSource) -> Inference<String> {
 fn clean(s: &str) -> String {
     let collapsed: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
     // Trailing colons and asterisks are formatting, not part of the name.
-    collapsed.trim().trim_end_matches([':', '*', '：', '＊']).trim().to_string()
+    collapsed
+        .trim()
+        .trim_end_matches([':', '*', '：', '＊'])
+        .trim()
+        .to_string()
 }
 
 fn truncate_words(s: &str, max_chars: usize) -> String {
@@ -100,7 +108,11 @@ fn truncate_words(s: &str, max_chars: usize) -> String {
 }
 
 fn attr_text(dom: &Dom, r: NodeRef, name: &str) -> Option<String> {
-    dom.node(r).attr(name).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
+    dom.node(r)
+        .attr(name)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 /// `<label for="id">` anywhere in the document, or an ancestor `<label>`.
@@ -146,7 +158,10 @@ fn collect_text_skipping_controls(dom: &Dom, r: NodeRef, out: &mut String) {
         return;
     }
     if let Some(tag) = node.tag() {
-        if matches!(tag.as_ref(), "input" | "select" | "textarea" | "button" | "script" | "style") {
+        if matches!(
+            tag.as_ref(),
+            "input" | "select" | "textarea" | "button" | "script" | "style"
+        ) {
             return;
         }
     }
@@ -192,9 +207,11 @@ fn preceding_text(dom: &Dom, field: NodeRef) -> Option<String> {
         let idx = siblings.iter().position(|c| *c == current)?;
         for prev in siblings[..idx].iter().rev() {
             // Another control means we have walked past our own group.
-            if dom.node(*prev).tag().is_some_and(|t| {
-                matches!(t.as_ref(), "input" | "select" | "textarea")
-            }) {
+            if dom
+                .node(*prev)
+                .tag()
+                .is_some_and(|t| matches!(t.as_ref(), "input" | "select" | "textarea"))
+            {
                 return None;
             }
             let text = dom.collapsed_text(*prev);
@@ -227,11 +244,12 @@ fn enclosing_heading(dom: &Dom, field: NodeRef) -> Option<String> {
         if r == field {
             return last;
         }
-        if dom
-            .node(r)
-            .tag()
-            .is_some_and(|t| matches!(t.as_ref(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "legend"))
-        {
+        if dom.node(r).tag().is_some_and(|t| {
+            matches!(
+                t.as_ref(),
+                "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "legend"
+            )
+        }) {
             let t = dom.collapsed_text(r);
             if !t.trim().is_empty() && t.chars().count() < 80 {
                 last = Some(t);
@@ -281,19 +299,17 @@ pub fn humanize(raw: &str) -> String {
     // Expand the abbreviations that appear most often in field names.
     let expanded: Vec<String> = words
         .into_iter()
-        .map(|w| {
-            match w.to_ascii_lowercase().as_str() {
-                "pwd" | "pass" | "passwd" => "password".to_string(),
-                "usr" | "uname" => "username".to_string(),
-                "addr" => "address".to_string(),
-                "tel" | "phone" => "phone".to_string(),
-                "qty" => "quantity".to_string(),
-                "dob" => "date of birth".to_string(),
-                "cc" => "card".to_string(),
-                "zip" | "postcode" => "postcode".to_string(),
-                "q" => "query".to_string(),
-                _ => w,
-            }
+        .map(|w| match w.to_ascii_lowercase().as_str() {
+            "pwd" | "pass" | "passwd" => "password".to_string(),
+            "usr" | "uname" => "username".to_string(),
+            "addr" => "address".to_string(),
+            "tel" | "phone" => "phone".to_string(),
+            "qty" => "quantity".to_string(),
+            "dob" => "date of birth".to_string(),
+            "cc" => "card".to_string(),
+            "zip" | "postcode" => "postcode".to_string(),
+            "q" => "query".to_string(),
+            _ => w,
         })
         .collect();
 
@@ -360,6 +376,16 @@ pub fn origin_hint(dom: &Dom, r: NodeRef) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use crate::dom::{parse, DOCUMENT};
 
@@ -429,7 +455,11 @@ mod tests {
         assert_eq!(inf.value, "Your full name");
         assert_eq!(inf.source, InferenceSource::TitleAttr);
 
-        let inf = label_for(r#"<form><input id="b" placeholder="Postcode"></form>"#, "b", FieldKind::Text);
+        let inf = label_for(
+            r#"<form><input id="b" placeholder="Postcode"></form>"#,
+            "b",
+            FieldKind::Text,
+        );
         assert_eq!(inf.value, "Postcode");
         assert_eq!(inf.source, InferenceSource::Placeholder);
     }
@@ -458,7 +488,11 @@ mod tests {
 
     #[test]
     fn name_attribute_is_humanized() {
-        let inf = label_for(r#"<form><input id="z" name="userEmailAddress"></form>"#, "z", FieldKind::Email);
+        let inf = label_for(
+            r#"<form><input id="z" name="userEmailAddress"></form>"#,
+            "z",
+            FieldKind::Email,
+        );
         assert_eq!(inf.value, "User email address");
         assert_eq!(inf.source, InferenceSource::NameAttribute);
     }
@@ -466,7 +500,7 @@ mod tests {
     #[test]
     fn the_fallback_is_never_a_number() {
         // The whole point of §13.1: never "Input 1".
-        let d = dom(r#"<form><input></form>"#);
+        let d = dom(r"<form><input></form>");
         let field = d.find_tag(DOCUMENT, "input").unwrap();
         let inf = infer_label(&d, field, FieldKind::Password);
         assert_eq!(inf.value, "Password field");
@@ -516,9 +550,7 @@ mod tests {
 
     #[test]
     fn nearby_text_does_not_reach_past_another_control() {
-        let d = dom(
-            r#"<form><div>First label</div><input id="a"><input id="b"></form>"#,
-        );
+        let d = dom(r#"<form><div>First label</div><input id="a"><input id="b"></form>"#);
         let b = d.find_id("b").unwrap();
         let inf = infer_label(&d, b, FieldKind::Text);
         assert_ne!(inf.value, "First label", "borrowed another field's label");
@@ -526,22 +558,32 @@ mod tests {
 
     #[test]
     fn origin_hints_distinguish_duplicate_labels() {
-        let d = dom(
-            r#"<body>
+        let d = dom(r#"<body>
                  <header><input id="s1" aria-label="Search"></header>
                  <footer><input id="s2" aria-label="Search"></footer>
                  <aside><input id="s3" aria-label="Search"></aside>
-               </body>"#,
+               </body>"#);
+        assert_eq!(
+            origin_hint(&d, d.find_id("s1").unwrap()).as_deref(),
+            Some("header")
         );
-        assert_eq!(origin_hint(&d, d.find_id("s1").unwrap()).as_deref(), Some("header"));
-        assert_eq!(origin_hint(&d, d.find_id("s2").unwrap()).as_deref(), Some("footer"));
-        assert_eq!(origin_hint(&d, d.find_id("s3").unwrap()).as_deref(), Some("sidebar"));
+        assert_eq!(
+            origin_hint(&d, d.find_id("s2").unwrap()).as_deref(),
+            Some("footer")
+        );
+        assert_eq!(
+            origin_hint(&d, d.find_id("s3").unwrap()).as_deref(),
+            Some("sidebar")
+        );
     }
 
     #[test]
     fn dialog_origin_is_reported_for_the_modal_exception() {
         let d = dom(r#"<body><div role="dialog"><input id="p" type="password"></div></body>"#);
-        assert_eq!(origin_hint(&d, d.find_id("p").unwrap()).as_deref(), Some("dialog"));
+        assert_eq!(
+            origin_hint(&d, d.find_id("p").unwrap()).as_deref(),
+            Some("dialog")
+        );
     }
 
     #[test]

@@ -15,11 +15,17 @@ use std::process::Command;
 const ADAPTERS: &[&str] = &["sem-html", "sem-pdf", "sem-doc"];
 
 /// Crates that must never see an adapter.
-const FORMAT_BLIND: &[&str] = &["sem-ui", "sem-text", "sem-core", "sem-classify", "sem-store"];
+const FORMAT_BLIND: &[&str] = &[
+    "sem-ui",
+    "sem-text",
+    "sem-core",
+    "sem-classify",
+    "sem-store",
+];
 
 /// The workspace root package exists only to host these tests, so by construction it
 /// depends on everything. Excluding it keeps the rules about the real crates meaningful.
-const TEST_HARNESS: &str = "sembrowse-tests";
+const TEST_HARNESS: &str = "tbro-tests";
 
 /// Direct dependencies of each workspace crate.
 fn workspace_graph() -> HashMap<String, HashSet<String>> {
@@ -62,7 +68,9 @@ fn transitive(graph: &HashMap<String, HashSet<String>>, start: &str) -> HashSet<
     let mut seen = HashSet::new();
     let mut stack = vec![start.to_string()];
     while let Some(cur) = stack.pop() {
-        let Some(deps) = graph.get(&cur) else { continue };
+        let Some(deps) = graph.get(&cur) else {
+            continue;
+        };
         for d in deps {
             if seen.insert(d.clone()) {
                 stack.push(d.clone());
@@ -110,7 +118,9 @@ fn no_format_blind_crate_mentions_an_adapter_in_its_source() {
                 let used = text
                     .lines()
                     .filter(|l| !l.trim_start().starts_with("//"))
-                    .any(|l| l.contains(&format!("{module}::")) || l.contains(&format!("use {module}")));
+                    .any(|l| {
+                        l.contains(&format!("{module}::")) || l.contains(&format!("use {module}"))
+                    });
                 assert!(
                     !used,
                     "{} names {module}. The renderer must not know what produced the tree.",
@@ -124,12 +134,17 @@ fn no_format_blind_crate_mentions_an_adapter_in_its_source() {
 /// Every `.rs` file under a directory.
 fn rust_files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
     let mut out = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else { return out };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
     for e in entries.flatten() {
         let path = e.path();
         if path.is_dir() {
             out.extend(rust_files(&path));
-        } else if path.extension().is_some_and(|x| x == "rs") {
+        } else if path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("rs"))
+        {
             out.push(path);
         }
     }
@@ -150,7 +165,7 @@ fn dependency_direction_is_one_way() {
             assert!(
                 // `xtask` drives the whole pipeline for the classification report and the
                 // memory benchmark, which is the same position the binary is in.
-                matches!(name.as_str(), "sem-ui" | "sembrowse" | "xtask"),
+                matches!(name.as_str(), "sem-ui" | "tbro" | "xtask"),
                 "{name} depends on sem-engine; only the UI, the binary, and xtask may."
             );
         }
@@ -158,7 +173,10 @@ fn dependency_direction_is_one_way() {
 
     // The core depends on nothing in the workspace.
     let core = transitive(&graph, "sem-core");
-    assert!(core.is_empty(), "sem-core must depend on no workspace crate, found {core:?}");
+    assert!(
+        core.is_empty(),
+        "sem-core must depend on no workspace crate, found {core:?}"
+    );
 
     // sem-text depends only on the core.
     let text: HashSet<String> = transitive(&graph, "sem-text");
@@ -219,8 +237,20 @@ fn every_workspace_crate_is_accounted_for() {
     // A new crate should be classified deliberately, not slip past these rules unnoticed.
     let graph = workspace_graph();
     let known: HashSet<&str> = [
-        "sem-core", "sem-text", "sem-net", "sem-html", "sem-pdf", "sem-doc", "sem-classify",
-        "sem-store", "sem-config", "sem-engine", "sem-ui", "sem-plugin", "sembrowse", "xtask",
+        "sem-core",
+        "sem-text",
+        "sem-net",
+        "sem-html",
+        "sem-pdf",
+        "sem-doc",
+        "sem-classify",
+        "sem-store",
+        "sem-config",
+        "sem-engine",
+        "sem-ui",
+        "sem-plugin",
+        "tbro",
+        "xtask",
         TEST_HARNESS,
     ]
     .into_iter()

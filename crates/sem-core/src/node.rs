@@ -94,17 +94,29 @@ pub struct Span {
 impl Span {
     #[must_use]
     pub fn text(text: impl AsRef<str>) -> Self {
-        Self { text: SafeText::sanitize(text), style: Style::plain(), link: None }
+        Self {
+            text: SafeText::sanitize(text),
+            style: Style::plain(),
+            link: None,
+        }
     }
 
     #[must_use]
     pub fn safe(text: SafeText) -> Self {
-        Self { text, style: Style::plain(), link: None }
+        Self {
+            text,
+            style: Style::plain(),
+            link: None,
+        }
     }
 
     #[must_use]
     pub fn styled(text: SafeText, style: Style) -> Self {
-        Self { text, style, link: None }
+        Self {
+            text,
+            style,
+            link: None,
+        }
     }
 
     #[must_use]
@@ -213,12 +225,22 @@ fn is_one(v: &u16) -> bool {
 impl Cell {
     #[must_use]
     pub fn new(spans: Vec<Span>) -> Self {
-        Self { spans, colspan: 1, rowspan: 1, header: false }
+        Self {
+            spans,
+            colspan: 1,
+            rowspan: 1,
+            header: false,
+        }
     }
 
     #[must_use]
     pub fn header(spans: Vec<Span>) -> Self {
-        Self { spans, colspan: 1, rowspan: 1, header: true }
+        Self {
+            spans,
+            colspan: 1,
+            rowspan: 1,
+            header: true,
+        }
     }
 
     #[must_use]
@@ -247,7 +269,11 @@ pub struct Node {
 impl Node {
     #[must_use]
     pub const fn new(id: NodeId, kind: NodeKind) -> Self {
-        Self { id, meta: None, kind }
+        Self {
+            id,
+            meta: None,
+            kind,
+        }
     }
 
     #[must_use]
@@ -266,7 +292,9 @@ impl Node {
             | NodeKind::Article { children }
             | NodeKind::Quote { children, .. }
             | NodeKind::Navigation { children }
-            | NodeKind::List { items: children, .. }
+            | NodeKind::List {
+                items: children, ..
+            }
             | NodeKind::ListItem { children }
             | NodeKind::Group { children, .. } => children,
             _ => &[],
@@ -280,7 +308,9 @@ impl Node {
             | NodeKind::Article { children }
             | NodeKind::Quote { children, .. }
             | NodeKind::Navigation { children }
-            | NodeKind::List { items: children, .. }
+            | NodeKind::List {
+                items: children, ..
+            }
             | NodeKind::ListItem { children }
             | NodeKind::Group { children, .. } => Some(children),
             _ => None,
@@ -345,7 +375,11 @@ impl Node {
                 out.push_str(message.as_str());
                 out.push('\n');
             }
-            NodeKind::Table { caption, head, body } => {
+            NodeKind::Table {
+                caption,
+                head,
+                body,
+            } => {
                 if let Some(c) = caption {
                     out.push_str(c.as_str());
                     out.push('\n');
@@ -356,7 +390,9 @@ impl Node {
                     out.push('\n');
                 }
             }
-            NodeKind::Section { heading, children, .. } => {
+            NodeKind::Section {
+                heading, children, ..
+            } => {
                 if let Some(h) = heading {
                     h.write_plain_text(out);
                 }
@@ -389,7 +425,9 @@ impl Node {
     pub fn walk<'a>(&'a self, f: &mut impl FnMut(&'a Node)) {
         f(self);
         match &self.kind {
-            NodeKind::Section { heading, children, .. } => {
+            NodeKind::Section {
+                heading, children, ..
+            } => {
                 if let Some(h) = heading {
                     h.walk(f);
                 }
@@ -424,6 +462,49 @@ impl Node {
         found
     }
 
+    /// Detach the descendant with `id`, returning it and everything under it.
+    ///
+    /// Used by the zapper, which has to make the block disappear *now* — the rule it
+    /// writes only takes effect on the next parse, and a block that lingered until reload
+    /// would make the key feel broken. `Conversation` turns are covered too, so zapping a
+    /// message in a thread works like zapping anything else.
+    pub fn remove_descendant(&mut self, id: NodeId) -> Option<Self> {
+        if let NodeKind::Conversation { turns } = &mut self.kind {
+            for t in turns.iter_mut() {
+                if let Some(i) = t.children.iter().position(|c| c.id == id) {
+                    return Some(t.children.remove(i));
+                }
+                for c in &mut t.children {
+                    if let Some(found) = c.remove_descendant(id) {
+                        return Some(found);
+                    }
+                }
+            }
+            return None;
+        }
+        if let NodeKind::Section { heading, .. } = &mut self.kind {
+            // A section's heading is a child in reading order but not in `children`.
+            if heading.as_ref().is_some_and(|h| h.id == id) {
+                return heading.take().map(|h| *h);
+            }
+            if let Some(h) = heading {
+                if let Some(found) = h.remove_descendant(id) {
+                    return Some(found);
+                }
+            }
+        }
+        let children = self.children_mut()?;
+        if let Some(i) = children.iter().position(|c| c.id == id) {
+            return Some(children.remove(i));
+        }
+        for c in children.iter_mut() {
+            if let Some(found) = c.remove_descendant(id) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
     /// Total node count including self.
     #[must_use]
     pub fn count(&self) -> usize {
@@ -438,7 +519,9 @@ impl Node {
         fn go(n: &Node, d: usize) -> usize {
             let mut max = d;
             match &n.kind {
-                NodeKind::Section { heading, children, .. } => {
+                NodeKind::Section {
+                    heading, children, ..
+                } => {
                     if let Some(h) = heading {
                         max = max.max(go(h, d + 1));
                     }
@@ -471,14 +554,28 @@ impl Node {
 pub enum NodeKind {
     /// A heading and the content it governs. `level` is the *document outline* level,
     /// normalized from HTML `h1`–`h6`.
-    Section { level: u8, heading: Option<Box<Node>>, children: Vec<Node> },
+    Section {
+        level: u8,
+        heading: Option<Box<Node>>,
+        children: Vec<Node>,
+    },
     /// The main content region of a page, or one syndicated entry.
-    Article { children: Vec<Node> },
+    Article {
+        children: Vec<Node>,
+    },
     /// A container that carries no semantics of its own but must exist to preserve
     /// reading order and metadata (e.g. an ARIA landmark that is not a section).
-    Group { role: Option<String>, children: Vec<Node> },
-    Heading { level: u8, spans: Vec<Span> },
-    Paragraph { spans: Vec<Span> },
+    Group {
+        role: Option<String>,
+        children: Vec<Node>,
+    },
+    Heading {
+        level: u8,
+        spans: Vec<Span>,
+    },
+    Paragraph {
+        spans: Vec<Span>,
+    },
     List {
         ordered: bool,
         /// 1 unless the source specified `<ol start>`.
@@ -486,10 +583,22 @@ pub enum NodeKind {
         start: i64,
         items: Vec<Node>,
     },
-    ListItem { children: Vec<Node> },
-    Table { caption: Option<SafeText>, head: Vec<Row>, body: Vec<Row> },
-    Code { lang: Option<String>, text: SafeText },
-    Quote { children: Vec<Node>, cite: Option<Url> },
+    ListItem {
+        children: Vec<Node>,
+    },
+    Table {
+        caption: Option<SafeText>,
+        head: Vec<Row>,
+        body: Vec<Row>,
+    },
+    Code {
+        lang: Option<String>,
+        text: SafeText,
+    },
+    Quote {
+        children: Vec<Node>,
+        cite: Option<Url>,
+    },
     Image {
         src: ResourceRef,
         alt: SafeText,
@@ -508,13 +617,24 @@ pub enum NodeKind {
     /// Marks where a form sat in reading order. The form itself lives in `Document::forms`
     /// and normally renders in the right pane; under the primary-action exception (§13.3)
     /// it renders here instead.
-    FormRef { form_id: crate::ids::FormId },
-    Conversation { turns: Vec<Turn> },
-    Navigation { children: Vec<Node> },
-    Status { level: StatusLevel, message: SafeText },
+    FormRef {
+        form_id: crate::ids::FormId,
+    },
+    Conversation {
+        turns: Vec<Turn>,
+    },
+    Navigation {
+        children: Vec<Node>,
+    },
+    Status {
+        level: StatusLevel,
+        message: SafeText,
+    },
     Divider,
     /// Last-resort escape hatch for content we could not classify.
-    Raw { text: SafeText },
+    Raw {
+        text: SafeText,
+    },
 }
 
 const fn one_i64() -> i64 {
@@ -542,15 +662,27 @@ pub struct NodeMetadata {
     /// Per-node direction override, for a mixed-script page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub direction: Option<Direction>,
-    /// Microdata / OpenGraph item type, e.g. `"Product"`, `"Article"`.
+    /// Microdata / `OpenGraph` item type, e.g. `"Product"`, `"Article"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_type: Option<String>,
+    /// Where the source element sat in the DOM, as a `>`-joined path of compound
+    /// selectors: `body>div#page>div.promo:nth-child(2)`.
+    ///
+    /// This is what makes the zapper possible. The renderer sees only the semantic tree,
+    /// which has no elements in it; the path carries just enough of the original markup
+    /// for the picker to turn "this block" into a rule that still matches the next time
+    /// the page is fetched. See [`crate::zap`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zap_path: Option<String>,
 }
 
 impl NodeMetadata {
     #[must_use]
     pub fn element(name: &str) -> Self {
-        Self { source_element: Some(name.to_string()), ..Self::default() }
+        Self {
+            source_element: Some(name.to_string()),
+            ..Self::default()
+        }
     }
 
     #[must_use]
@@ -569,11 +701,26 @@ pub struct SourceLocation {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use crate::ids::IdGen;
 
     fn para(g: &mut IdGen, s: &str) -> Node {
-        Node::new(g.node(), NodeKind::Paragraph { spans: vec![Span::text(s)] })
+        Node::new(
+            g.node(),
+            NodeKind::Paragraph {
+                spans: vec![Span::text(s)],
+            },
+        )
     }
 
     #[test]
@@ -582,7 +729,11 @@ mod tests {
         let root = Node::new(
             g.node(),
             NodeKind::Article {
-                children: vec![para(&mut g, "one"), para(&mut g, "two"), para(&mut g, "three")],
+                children: vec![
+                    para(&mut g, "one"),
+                    para(&mut g, "two"),
+                    para(&mut g, "three"),
+                ],
             },
         );
         let mut seen = Vec::new();
@@ -600,7 +751,9 @@ mod tests {
         let img = Node::new(
             g.node(),
             NodeKind::Image {
-                src: ResourceRef::Unavailable { reason: SafeText::sanitize("test") },
+                src: ResourceRef::Unavailable {
+                    reason: SafeText::sanitize("test"),
+                },
                 alt: SafeText::sanitize("diagram"),
                 caption: None,
                 dims: None,
@@ -608,7 +761,9 @@ mod tests {
         );
         let root = Node::new(
             g.node(),
-            NodeKind::Article { children: vec![para(&mut g, "before"), img, para(&mut g, "after")] },
+            NodeKind::Article {
+                children: vec![para(&mut g, "before"), img, para(&mut g, "after")],
+            },
         );
         let kinds: Vec<&'static str> = root
             .children()
@@ -627,7 +782,12 @@ mod tests {
         let mut g = IdGen::new();
         let target = para(&mut g, "needle");
         let target_id = target.id;
-        let root = Node::new(g.node(), NodeKind::Article { children: vec![target] });
+        let root = Node::new(
+            g.node(),
+            NodeKind::Article {
+                children: vec![target],
+            },
+        );
         assert!(root.find(target_id).is_some());
         assert!(root.find(NodeId(9999)).is_none());
     }
@@ -635,7 +795,12 @@ mod tests {
     #[test]
     fn round_trips_through_json() {
         let mut g = IdGen::new();
-        let root = Node::new(g.node(), NodeKind::Article { children: vec![para(&mut g, "hi")] });
+        let root = Node::new(
+            g.node(),
+            NodeKind::Article {
+                children: vec![para(&mut g, "hi")],
+            },
+        );
         let json = serde_json::to_string(&root).unwrap();
         let back: Node = serde_json::from_str(&json).unwrap();
         assert_eq!(root, back);
@@ -644,8 +809,18 @@ mod tests {
     #[test]
     fn depth_and_count() {
         let mut g = IdGen::new();
-        let inner = Node::new(g.node(), NodeKind::Article { children: vec![para(&mut g, "x")] });
-        let root = Node::new(g.node(), NodeKind::Article { children: vec![inner] });
+        let inner = Node::new(
+            g.node(),
+            NodeKind::Article {
+                children: vec![para(&mut g, "x")],
+            },
+        );
+        let root = Node::new(
+            g.node(),
+            NodeKind::Article {
+                children: vec![inner],
+            },
+        );
         assert_eq!(root.count(), 3);
         assert_eq!(root.depth(), 2);
     }

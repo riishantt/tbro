@@ -34,8 +34,7 @@ pub fn parse_feed(bytes: &[u8], base: Option<&Url>) -> Option<Document> {
     let feed_title = feed
         .title
         .as_ref()
-        .map(|t| safe(&t.content, &mut sanitize))
-        .unwrap_or_else(SafeText::empty);
+        .map_or_else(SafeText::empty, |t| safe(&t.content, &mut sanitize));
 
     // Feed-level description, when there is one.
     if let Some(desc) = &feed.description {
@@ -44,7 +43,13 @@ pub fn parse_feed(bytes: &[u8], base: Option<&Url>) -> Option<Document> {
             blocks.push(Node::new(
                 ids.node(),
                 NodeKind::Paragraph {
-                    spans: vec![Span::styled(text, Style { italic: true, ..Style::plain() })],
+                    spans: vec![Span::styled(
+                        text,
+                        Style {
+                            italic: true,
+                            ..Style::plain()
+                        },
+                    )],
                 },
             ));
             blocks.push(Node::new(ids.node(), NodeKind::Divider));
@@ -52,11 +57,10 @@ pub fn parse_feed(bytes: &[u8], base: Option<&Url>) -> Option<Document> {
     }
 
     for entry in &feed.entries {
-        let title_text = entry
-            .title
-            .as_ref()
-            .map(|t| safe(&t.content, &mut sanitize))
-            .unwrap_or_else(|| SafeText::sanitize("(untitled entry)"));
+        let title_text = entry.title.as_ref().map_or_else(
+            || SafeText::sanitize("(untitled entry)"),
+            |t| safe(&t.content, &mut sanitize),
+        );
 
         // The entry's own link, resolved and recorded so `Enter` opens it.
         let entry_url = entry
@@ -76,14 +80,30 @@ pub fn parse_feed(bytes: &[u8], base: Option<&Url>) -> Option<Document> {
         });
 
         // Title as a heading, so the outline and `Listing` rendering both work.
-        let mut title_span = Span::styled(title_text, Style { bold: true, ..Style::plain() });
+        let mut title_span = Span::styled(
+            title_text,
+            Style {
+                bold: true,
+                ..Style::plain()
+            },
+        );
         title_span.link = link_id;
-        blocks.push(Node::new(ids.node(), NodeKind::Heading { level: 2, spans: vec![title_span] }));
+        blocks.push(Node::new(
+            ids.node(),
+            NodeKind::Heading {
+                level: 2,
+                spans: vec![title_span],
+            },
+        ));
 
         // Byline and date on one meta line.
         let mut meta: Vec<String> = Vec::new();
-        let authors: Vec<String> =
-            entry.authors.iter().map(|a| a.name.clone()).filter(|n| !n.trim().is_empty()).collect();
+        let authors: Vec<String> = entry
+            .authors
+            .iter()
+            .map(|a| a.name.clone())
+            .filter(|n| !n.trim().is_empty())
+            .collect();
         if !authors.is_empty() {
             meta.push(authors.join(", "));
         }
@@ -95,7 +115,13 @@ pub fn parse_feed(bytes: &[u8], base: Option<&Url>) -> Option<Document> {
             blocks.push(Node::new(
                 ids.node(),
                 NodeKind::Paragraph {
-                    spans: vec![Span::styled(text, Style { italic: true, ..Style::plain() })],
+                    spans: vec![Span::styled(
+                        text,
+                        Style {
+                            italic: true,
+                            ..Style::plain()
+                        },
+                    )],
                 },
             ));
         }
@@ -113,7 +139,9 @@ pub fn parse_feed(bytes: &[u8], base: Option<&Url>) -> Option<Document> {
             if !text.is_blank() {
                 blocks.push(Node::new(
                     ids.node(),
-                    NodeKind::Paragraph { spans: vec![Span::safe(text)] },
+                    NodeKind::Paragraph {
+                        spans: vec![Span::safe(text)],
+                    },
                 ));
             }
         }
@@ -126,19 +154,20 @@ pub fn parse_feed(bytes: &[u8], base: Option<&Url>) -> Option<Document> {
                         m.title.as_ref().map_or("enclosure", |t| t.content.as_str()),
                         &mut sanitize,
                     );
-                    let kind = content.content_type.as_ref().map_or(
-                        sem_core::MediaKind::Embed,
-                        |t| {
-                            let ty = t.to_string().to_ascii_lowercase();
-                            if ty.starts_with("audio/") {
-                                sem_core::MediaKind::Audio
-                            } else if ty.starts_with("video/") {
-                                sem_core::MediaKind::Video
-                            } else {
-                                sem_core::MediaKind::Embed
-                            }
-                        },
-                    );
+                    let kind =
+                        content
+                            .content_type
+                            .as_ref()
+                            .map_or(sem_core::MediaKind::Embed, |t| {
+                                let ty = t.to_string().to_ascii_lowercase();
+                                if ty.starts_with("audio/") {
+                                    sem_core::MediaKind::Audio
+                                } else if ty.starts_with("video/") {
+                                    sem_core::MediaKind::Video
+                                } else {
+                                    sem_core::MediaKind::Embed
+                                }
+                            });
                     blocks.push(Node::new(
                         ids.node(),
                         NodeKind::Media {
@@ -180,7 +209,8 @@ pub fn parse_feed(bytes: &[u8], base: Option<&Url>) -> Option<Document> {
     doc.capabilities.sanitize = sanitize;
     if !sanitize.is_clean() {
         let detail = sanitize.describe().unwrap_or_default();
-        doc.capabilities.note(sem_core::NoteCode::SanitizerRemoval, detail);
+        doc.capabilities
+            .note(sem_core::NoteCode::SanitizerRemoval, detail);
     }
     doc.capabilities.extraction_confidence = 0.95;
     doc.derive_outline();
@@ -210,7 +240,9 @@ fn resolve(base: Option<&Url>, href: &str) -> Option<Url> {
     if href.is_empty() {
         return None;
     }
-    Url::parse(href).ok().or_else(|| base.and_then(|b| b.join(href).ok()))
+    Url::parse(href)
+        .ok()
+        .or_else(|| base.and_then(|b| b.join(href).ok()))
 }
 
 /// Feed bodies are usually escaped HTML. Rather than run a second, divergent HTML path,
@@ -236,12 +268,12 @@ pub fn strip_html(html: &str) -> String {
                 let name: String = tag
                     .trim_start_matches('/')
                     .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric())
+                    .take_while(char::is_ascii_alphanumeric)
                     .collect::<String>()
                     .to_ascii_lowercase();
                 match name.as_str() {
-                    "p" | "div" | "br" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5"
-                    | "h6" | "blockquote" | "pre" => out.push_str("\n\n"),
+                    "p" | "div" | "br" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                    | "blockquote" | "pre" => out.push_str("\n\n"),
                     _ => {}
                 }
             }
@@ -279,7 +311,7 @@ pub fn strip_html(html: &str) -> String {
             cleaned.push('\n');
         }
     }
-    cleaned.replace('\n', "\n").trim().replace("\n\n\n", "\n\n")
+    cleaned.trim().replace("\n\n\n", "\n\n")
 }
 
 fn decode_entity(name: &str) -> String {
@@ -298,7 +330,10 @@ fn decode_entity(name: &str) -> String {
         "ldquo" => "“".into(),
         "rdquo" => "”".into(),
         other => {
-            if let Some(hex) = other.strip_prefix("#x").or_else(|| other.strip_prefix("#X")) {
+            if let Some(hex) = other
+                .strip_prefix("#x")
+                .or_else(|| other.strip_prefix("#X"))
+            {
                 u32::from_str_radix(hex, 16)
                     .ok()
                     .and_then(char::from_u32)
@@ -317,6 +352,16 @@ fn decode_entity(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     const RSS: &str = r#"<?xml version="1.0"?>

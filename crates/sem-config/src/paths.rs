@@ -17,15 +17,22 @@ pub struct Paths {
 impl Paths {
     /// Resolve from the platform's conventions.
     ///
-    /// Falls back to `./.sembrowse` rather than failing: a browser that will not start
+    /// Falls back to `./.tbro` rather than failing: a browser that will not start
     /// because it cannot find a home directory is worse than one that keeps its state
     /// beside the binary.
     #[must_use]
     pub fn discover() -> Self {
-        let proj = ProjectDirs::from("", "", "semantic-browser");
-        let (config_dir, data_dir, cache_dir) = proj.map_or_else(
+        // The application directory was once `semantic-browser`. A profile under the old
+        // name is still someone's history, bookmarks, cookies, and saved pages, so it is
+        // preferred when it exists — a rename must never look like data loss. New installs
+        // get `tbro`, and nothing is copied or moved behind the user's back.
+        let proj = ProjectDirs::from("", "", "tbro");
+        let legacy = ProjectDirs::from("", "", "semantic-browser")
+            .filter(|p| p.data_dir().exists() || p.config_dir().exists());
+
+        let (config_dir, data_dir, cache_dir) = legacy.or(proj).map_or_else(
             || {
-                let base = PathBuf::from(".sembrowse");
+                let base = PathBuf::from(".tbro");
                 (base.join("config"), base.join("data"), base.join("cache"))
             },
             |p| {
@@ -40,7 +47,12 @@ impl Paths {
             .and_then(|u| u.download_dir().map(Path::to_path_buf))
             .or_else(|| BaseDirs::new().map(|b| b.home_dir().join("Downloads")))
             .unwrap_or_else(|| PathBuf::from("."));
-        Self { config_dir, data_dir, cache_dir, downloads_dir }
+        Self {
+            config_dir,
+            data_dir,
+            cache_dir,
+            downloads_dir,
+        }
     }
 
     /// A profile rooted at an explicit directory. Used by `--profile` and by tests, so a
@@ -88,7 +100,18 @@ impl Paths {
 
     #[must_use]
     pub fn log_file(&self) -> PathBuf {
-        self.data_dir.join("sembrowse.log")
+        self.data_dir.join("tbro.log")
+    }
+
+    /// Where the chat API key is kept.
+    ///
+    /// A file of its own rather than a line in `config.toml`, for two reasons: the config
+    /// file is the one users paste into a bug report or commit to a dotfiles repo, and a
+    /// separate file can carry permissions of its own. See [`read_secret`] and
+    /// [`write_secret`].
+    #[must_use]
+    pub fn chat_key_file(&self) -> PathBuf {
+        self.config_dir.join("chat-key")
     }
 
     /// Create every directory this profile needs.
@@ -114,6 +137,54 @@ impl Paths {
             .as_ref()
             .filter(|s| !s.trim().is_empty())
             .map_or_else(|| self.downloads_dir.clone(), |s| expand_tilde(s))
+    }
+}
+
+/// Read a secret from a file, if it is there.
+///
+/// Trailing whitespace is stripped, because a key pasted through a shell almost always
+/// arrives with a newline on the end and a bearer token with a newline in it is a 401
+/// with no explanation.
+#[must_use]
+pub fn read_secret(path: &std::path::Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let trimmed = text.trim().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// Write a secret to a file, readable only by its owner.
+///
+/// The permissions are set *before* the bytes are written, so the key is never briefly
+/// on disk as world-readable. An empty value removes the file rather than leaving one
+/// holding nothing.
+pub fn write_secret(path: &std::path::Path, secret: &str) -> std::io::Result<()> {
+    let secret = secret.trim();
+    if secret.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        };
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        f.write_all(secret.as_bytes())?;
+        f.write_all(b"\n")
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, format!("{secret}\n"))
     }
 }
 
@@ -163,14 +234,28 @@ impl ConfigFile {
     pub fn load(paths: &Paths) -> Result<Self, ConfigError> {
         let path = paths.config_file();
         if !path.exists() {
-            return Ok(Self { settings: Settings::default(), path, modified: None });
+            return Ok(Self {
+                settings: Settings::default(),
+                path,
+                modified: None,
+            });
         }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|source| ConfigError::Io { path: path.display().to_string(), source })?;
-        let settings = Settings::from_toml(&text)
-            .map_err(|source| ConfigError::Parse { path: path.display().to_string(), source })?;
-        let modified = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-        Ok(Self { settings, path, modified })
+        let text = std::fs::read_to_string(&path).map_err(|source| ConfigError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
+        let settings = Settings::from_toml(&text).map_err(|source| ConfigError::Parse {
+            path: path.display().to_string(),
+            source,
+        })?;
+        let modified = std::fs::metadata(&path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        Ok(Self {
+            settings,
+            path,
+            modified,
+        })
     }
 
     /// Load, falling back to defaults with a warning if the file is broken.
@@ -204,13 +289,18 @@ impl ConfigFile {
             })?;
         }
         let text = self.settings.to_toml()?;
-        let banner = "# SemBrowse configuration.\n\
+        let banner = "# tbro configuration.\n\
                       # Every key has a default; delete a line to restore it.\n\
                       # Edit here or use the settings page (press ?).\n\n";
         std::fs::write(&self.path, format!("{banner}{text}")).map_err(|source| {
-            ConfigError::Io { path: self.path.display().to_string(), source }
+            ConfigError::Io {
+                path: self.path.display().to_string(),
+                source,
+            }
         })?;
-        self.modified = std::fs::metadata(&self.path).ok().and_then(|m| m.modified().ok());
+        self.modified = std::fs::metadata(&self.path)
+            .ok()
+            .and_then(|m| m.modified().ok());
         Ok(())
     }
 
@@ -232,19 +322,33 @@ impl ConfigFile {
         if !self.changed_on_disk() {
             return Ok(false);
         }
-        let text = std::fs::read_to_string(&self.path)
-            .map_err(|source| ConfigError::Io { path: self.path.display().to_string(), source })?;
+        let text = std::fs::read_to_string(&self.path).map_err(|source| ConfigError::Io {
+            path: self.path.display().to_string(),
+            source,
+        })?;
         self.settings = Settings::from_toml(&text).map_err(|source| ConfigError::Parse {
             path: self.path.display().to_string(),
             source,
         })?;
-        self.modified = std::fs::metadata(&self.path).ok().and_then(|m| m.modified().ok());
+        self.modified = std::fs::metadata(&self.path)
+            .ok()
+            .and_then(|m| m.modified().ok());
         Ok(true)
     }
 }
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -308,11 +412,17 @@ mod tests {
     fn download_override_is_honoured() {
         let paths = Paths::rooted("/tmp/p");
         let mut s = Settings::default();
-        assert_eq!(paths.resolve_downloads(&s), PathBuf::from("/tmp/p/downloads"));
+        assert_eq!(
+            paths.resolve_downloads(&s),
+            PathBuf::from("/tmp/p/downloads")
+        );
         s.download_dir = Some("/tmp/elsewhere".into());
         assert_eq!(paths.resolve_downloads(&s), PathBuf::from("/tmp/elsewhere"));
         s.download_dir = Some("   ".into());
-        assert_eq!(paths.resolve_downloads(&s), PathBuf::from("/tmp/p/downloads"));
+        assert_eq!(
+            paths.resolve_downloads(&s),
+            PathBuf::from("/tmp/p/downloads")
+        );
     }
 
     #[test]
@@ -323,5 +433,51 @@ mod tests {
         assert!(paths.config_dir.is_dir());
         assert!(paths.offline_dir().is_dir());
         assert!(paths.http_cache_dir().is_dir());
+    }
+
+    #[test]
+    fn a_secret_round_trips_and_loses_its_trailing_newline() {
+        // A key pasted through a shell arrives with a newline, and a bearer token with a
+        // newline in it is a 401 with no explanation attached.
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("chat-key");
+        write_secret(&path, "sk-example-key\n").expect("write");
+        assert_eq!(read_secret(&path).as_deref(), Some("sk-example-key"));
+    }
+
+    #[test]
+    fn a_secret_file_is_readable_only_by_its_owner() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("chat-key");
+        write_secret(&path, "sk-example-key").expect("write");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&path).expect("stat").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "got {:o}", mode & 0o777);
+        }
+    }
+
+    #[test]
+    fn clearing_a_secret_removes_the_file() {
+        // Leaving an empty file behind reads back as "a key is set" to anything that only
+        // checks for the file's existence.
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let path = dir.path().join("chat-key");
+        write_secret(&path, "sk-example-key").expect("write");
+        write_secret(&path, "   ").expect("clear");
+        assert!(!path.exists());
+        assert_eq!(read_secret(&path), None);
+        // Clearing one that was never there is not an error.
+        write_secret(&path, "").expect("clearing nothing is fine");
+    }
+
+    #[test]
+    fn a_missing_or_blank_secret_reads_as_none() {
+        let dir = tempfile::tempdir().expect("a temp dir");
+        assert_eq!(read_secret(&dir.path().join("absent")), None);
+        let blank = dir.path().join("blank");
+        std::fs::write(&blank, "\n  \n").expect("write");
+        assert_eq!(read_secret(&blank), None);
     }
 }

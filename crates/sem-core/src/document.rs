@@ -52,6 +52,20 @@ impl SourceKind {
 /// version are either migrated or reported honestly as needing a re-fetch (§21.4).
 pub const SCHEMA_VERSION: u16 = 1;
 
+/// The URL schemes that address the browser's own pages.
+///
+/// `tbro` is current; `sem` is the older spelling, kept because it is written into saved
+/// bookmarks, history rows, and session files. Both live here, in the one crate every
+/// layer depends on, so that "is this one of ours?" cannot be answered two different ways
+/// in two different places — which it was, and history filled up with settings pages.
+pub const INTERNAL_SCHEMES: &[&str] = &["tbro", "sem"];
+
+/// Whether a scheme addresses one of the browser's own pages.
+#[must_use]
+pub fn is_internal_scheme(scheme: &str) -> bool {
+    INTERNAL_SCHEMES.contains(&scheme)
+}
+
 /// One page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Document {
@@ -93,7 +107,7 @@ pub struct Document {
     /// to be redirected" — technically the page they asked for, and useless.
     #[serde(default)]
     pub refresh: Option<MetaRefresh>,
-    /// Document outline for the `Document` pattern's sidebar and PDF ToC.
+    /// Document outline for the `Document` pattern's sidebar and PDF `ToC`.
     #[serde(default)]
     pub outline: Vec<OutlineEntry>,
 }
@@ -141,7 +155,12 @@ impl Document {
             lang: None,
             direction: Direction::Ltr,
             pattern: PagePattern::Unknown,
-            root: Node::new(NodeId(0), NodeKind::Article { children: Vec::new() }),
+            root: Node::new(
+                NodeId(0),
+                NodeKind::Article {
+                    children: Vec::new(),
+                },
+            ),
             forms: Vec::new(),
             links: LinkIndex::default(),
             status: PageStatus::Complete,
@@ -175,7 +194,9 @@ impl Document {
         if let Some(h) = self.host() {
             return h.to_string();
         }
-        self.url.as_ref().map_or_else(|| "(untitled)".to_string(), ToString::to_string)
+        self.url
+            .as_ref()
+            .map_or_else(|| "(untitled)".to_string(), ToString::to_string)
     }
 
     #[must_use]
@@ -195,7 +216,9 @@ impl Document {
     /// The form promoted to the left pane under the primary-action exception, if any.
     #[must_use]
     pub fn primary_form(&self) -> Option<&Form> {
-        self.forms.iter().find(|f| f.placement == InputPlacement::PrimaryContent)
+        self.forms
+            .iter()
+            .find(|f| f.placement == InputPlacement::PrimaryContent)
     }
 
     #[must_use]
@@ -228,6 +251,41 @@ impl Document {
         self.root.count()
     }
 
+    /// The element path recorded for a node, when the adapter knew one.
+    #[must_use]
+    pub fn zap_path(&self, id: NodeId) -> Option<&str> {
+        self.root
+            .find(id)
+            .and_then(|n| n.meta.as_ref())
+            .and_then(|m| m.zap_path.as_deref())
+    }
+
+    /// Hide a node now, and record why in the filter report.
+    ///
+    /// The zapper's immediate half. The persistent half is a [`crate::ZapRule`] the
+    /// caller stores; this only makes the current page agree with it. Returns false when
+    /// the node is not in the tree, which happens if the page reloaded underneath.
+    pub fn hide_node(&mut self, id: NodeId) -> bool {
+        let Some(node) = self.root.remove_descendant(id) else {
+            return false;
+        };
+        let path = node
+            .meta
+            .as_ref()
+            .and_then(|m| m.zap_path.clone())
+            .unwrap_or_else(|| "element".to_string());
+        let preview = node.plain_text();
+        let chars = preview.len() as u32;
+        self.filter
+            .record(crate::RemovalReason::UserHidden, path, &preview, chars);
+        // Keep it reachable: "show everything" is the escape hatch for a mis-aimed zap,
+        // and §8 requires every removal to be recoverable.
+        self.rejected.push(node);
+        self.outline.clear();
+        self.derive_outline();
+        true
+    }
+
     /// Find the node a `#fragment` targets.
     #[must_use]
     pub fn find_anchor(&self, fragment: &str) -> Option<NodeId> {
@@ -249,12 +307,22 @@ impl Document {
         let mut entries = Vec::new();
         self.root.walk(&mut |n| match &n.kind {
             NodeKind::Heading { level, spans } => {
-                let title = SafeText::sanitize(crate::node::spans_text(spans)).collapse_whitespace();
+                let title =
+                    SafeText::sanitize(crate::node::spans_text(spans)).collapse_whitespace();
                 if !title.is_blank() {
-                    entries.push(OutlineEntry { level: *level, title, node_id: n.id, page: None });
+                    entries.push(OutlineEntry {
+                        level: *level,
+                        title,
+                        node_id: n.id,
+                        page: None,
+                    });
                 }
             }
-            NodeKind::Section { level, heading: Some(h), .. } => {
+            NodeKind::Section {
+                level,
+                heading: Some(h),
+                ..
+            } => {
                 if let NodeKind::Heading { spans, .. } = &h.kind {
                     let title =
                         SafeText::sanitize(crate::node::spans_text(spans)).collapse_whitespace();
@@ -300,7 +368,10 @@ pub fn count_words(text: &str) -> usize {
             other.push(ch);
         }
     }
-    let spaced = other.split_whitespace().filter(|w| w.chars().any(char::is_alphanumeric)).count();
+    let spaced = other
+        .split_whitespace()
+        .filter(|w| w.chars().any(char::is_alphanumeric))
+        .count();
     // ~1.7 characters per word is the commonly used factor for Chinese text.
     spaced + (cjk_chars as f32 / 1.7).round() as usize
 }
@@ -317,6 +388,16 @@ const fn is_cjk(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use crate::ids::IdGen;
     use crate::node::Span;
@@ -370,11 +451,17 @@ mod tests {
         let mut g = IdGen::new();
         let h1 = Node::new(
             g.node(),
-            NodeKind::Heading { level: 1, spans: vec![Span::text("Top")] },
+            NodeKind::Heading {
+                level: 1,
+                spans: vec![Span::text("Top")],
+            },
         );
         let h2 = Node::new(
             g.node(),
-            NodeKind::Heading { level: 2, spans: vec![Span::text("Sub")] },
+            NodeKind::Heading {
+                level: 2,
+                spans: vec![Span::text("Sub")],
+            },
         );
         let mut d = doc_with(vec![h1, h2]);
         d.derive_outline();
@@ -386,7 +473,12 @@ mod tests {
     #[test]
     fn fragment_lookup_finds_anchored_nodes() {
         let mut g = IdGen::new();
-        let mut n = Node::new(g.node(), NodeKind::Paragraph { spans: vec![Span::text("x")] });
+        let mut n = Node::new(
+            g.node(),
+            NodeKind::Paragraph {
+                spans: vec![Span::text("x")],
+            },
+        );
         let target = n.id;
         n.meta = Some(Box::new(crate::node::NodeMetadata {
             anchor: Some("install".into()),

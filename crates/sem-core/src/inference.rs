@@ -23,7 +23,7 @@ pub enum InferenceSource {
     EnclosingHeading,
     FormAction,
     SubmitButton,
-    /// schema.org microdata / JSON-LD / OpenGraph.
+    /// schema.org microdata / JSON-LD / `OpenGraph`.
     Microdata,
     /// A structural scoring rule.
     Heuristic,
@@ -83,18 +83,30 @@ pub struct Inference<T> {
 impl<T> Inference<T> {
     #[must_use]
     pub fn new(value: T, source: InferenceSource) -> Self {
-        Self { value, confidence: source.base_confidence(), source }
+        Self {
+            value,
+            confidence: source.base_confidence(),
+            source,
+        }
     }
 
     /// Build with an explicit confidence, clamped to `0.0..=1.0`.
     #[must_use]
     pub fn with_confidence(value: T, source: InferenceSource, confidence: f32) -> Self {
-        Self { value, confidence: confidence.clamp(0.0, 1.0), source }
+        Self {
+            value,
+            confidence: confidence.clamp(0.0, 1.0),
+            source,
+        }
     }
 
     #[must_use]
     pub fn fallback(value: T) -> Self {
-        Self { value, confidence: 0.2, source: InferenceSource::Fallback }
+        Self {
+            value,
+            confidence: 0.2,
+            source: InferenceSource::Fallback,
+        }
     }
 
     /// Scale confidence, e.g. to penalise a long or noisy candidate string.
@@ -111,12 +123,20 @@ impl<T> Inference<T> {
     }
 
     pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Inference<U> {
-        Inference { value: f(self.value), confidence: self.confidence, source: self.source }
+        Inference {
+            value: f(self.value),
+            confidence: self.confidence,
+            source: self.source,
+        }
     }
 
     #[must_use]
     pub const fn as_ref(&self) -> Inference<&T> {
-        Inference { value: &self.value, confidence: self.confidence, source: self.source }
+        Inference {
+            value: &self.value,
+            confidence: self.confidence,
+            source: self.source,
+        }
     }
 
     /// Compact badge shown beside form labels, e.g. `~0.91`.
@@ -128,7 +148,11 @@ impl<T> Inference<T> {
     /// Full explanation for debug mode and the `?` key.
     #[must_use]
     pub fn explain(&self) -> String {
-        format!("{:.0}% confidence, from {}", self.confidence * 100.0, self.source.label())
+        format!(
+            "{:.0}% confidence, from {}",
+            self.confidence * 100.0,
+            self.source.label()
+        )
     }
 }
 
@@ -162,7 +186,10 @@ impl ScoreCard {
 
     pub fn add(&mut self, feature: impl Into<String>, weight: f32) {
         if weight != 0.0 {
-            self.entries.push(ScoreEntry { feature: feature.into(), weight });
+            self.entries.push(ScoreEntry {
+                feature: feature.into(),
+                weight,
+            });
         }
     }
 
@@ -176,7 +203,10 @@ impl ScoreCard {
     pub fn ranked(&self) -> Vec<&ScoreEntry> {
         let mut v: Vec<&ScoreEntry> = self.entries.iter().collect();
         v.sort_by(|a, b| {
-            b.weight.abs().partial_cmp(&a.weight.abs()).unwrap_or(std::cmp::Ordering::Equal)
+            b.weight
+                .abs()
+                .partial_cmp(&a.weight.abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
         });
         v
     }
@@ -184,12 +214,21 @@ impl ScoreCard {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
     fn explicit_label_beats_fallback() {
-        let a: Inference<String> =
-            Inference::new("Email".into(), InferenceSource::ExplicitLabel);
+        let a: Inference<String> = Inference::new("Email".into(), InferenceSource::ExplicitLabel);
         let b: Inference<String> = Inference::fallback("Text field".into());
         assert!(a.confidence > b.confidence);
         assert!(!a.is_low_confidence());

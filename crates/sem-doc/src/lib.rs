@@ -21,6 +21,15 @@
     clippy::cast_possible_truncation,
     clippy::too_many_lines
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // event dispatch over the Markdown token stream
+    clippy::match_same_arms,
+)]
+#![allow(
+    // the section-nesting stack is a local tuple, not an API
+    clippy::type_complexity,
+)]
 
 pub mod feed;
 pub mod markdown;

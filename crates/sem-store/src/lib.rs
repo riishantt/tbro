@@ -3,9 +3,9 @@
 //! Persistence: history with full-text search, bookmarks, downloads, cookies, offline
 //! pages, and reading positions.
 //!
-//! ## Why SQLite FTS5 instead of `tantivy`
+//! ## Why `SQLite` FTS5 instead of `tantivy`
 //!
-//! §21.1 names `tantivy` for the history index. This uses SQLite's FTS5 instead. The
+//! §21.1 names `tantivy` for the history index. This uses `SQLite`'s FTS5 instead. The
 //! reason is the memory budget: a `tantivy` index writer reserves a heap arena measured
 //! in tens of megabytes, against a whole-process target of 40 MB (§24.1). FTS5 lives in
 //! the database we already open — no extra dependency, no second on-disk format, no
@@ -29,14 +29,23 @@
     clippy::cast_sign_loss,
     clippy::too_many_lines
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // SQLite's integer type is i64; counts and timestamps cross that boundary
+    clippy::cast_possible_wrap,
+    // lookup tables
+    clippy::match_same_arms,
+)]
 
 pub mod schema;
 
 use rusqlite::{params, Connection, OptionalExtension};
-use sem_core::{Document, NodeId, PagePattern, SafeText};
+use sem_core::{Document, NodeId, PagePattern, SafeText, ZapRule};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use url::Url;
+// `write!` into a `String` never fails; the results are discarded deliberately.
+use std::fmt::Write as _;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -51,7 +60,7 @@ pub enum StoreError {
     #[error("the saved page could not be decoded: {0}")]
     Decode(String),
     #[error(
-        "this page was saved with an older version of SemBrowse (format {found}, this build \
+        "this page was saved with an older version of tbro (format {found}, this build \
          reads {expected}). Press r to fetch it again."
     )]
     SchemaMismatch { found: u16, expected: u16 },
@@ -130,7 +139,9 @@ pub struct Store {
 
 impl std::fmt::Debug for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Store").field("offline_dir", &self.offline_dir).finish_non_exhaustive()
+        f.debug_struct("Store")
+            .field("offline_dir", &self.offline_dir)
+            .finish_non_exhaustive()
     }
 }
 
@@ -138,27 +149,41 @@ impl Store {
     /// Open (or create) the profile database.
     pub fn open(db_path: &Path, offline_dir: &Path) -> Result<Self, StoreError> {
         if let Some(parent) = db_path.parent() {
-            std::fs::create_dir_all(parent)
-                .map_err(|source| StoreError::Io { path: parent.display().to_string(), source })?;
+            std::fs::create_dir_all(parent).map_err(|source| StoreError::Io {
+                path: parent.display().to_string(),
+                source,
+            })?;
         }
-        std::fs::create_dir_all(offline_dir)
-            .map_err(|source| StoreError::Io { path: offline_dir.display().to_string(), source })?;
+        std::fs::create_dir_all(offline_dir).map_err(|source| StoreError::Io {
+            path: offline_dir.display().to_string(),
+            source,
+        })?;
         let conn = Connection::open(db_path)?;
         schema::migrate(&conn)?;
-        Ok(Self { conn, offline_dir: offline_dir.to_path_buf() })
+        Ok(Self {
+            conn,
+            offline_dir: offline_dir.to_path_buf(),
+        })
     }
 
     /// An in-memory store, for tests and `--private`.
     pub fn in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory()?;
         schema::migrate(&conn)?;
-        Ok(Self { conn, offline_dir: std::env::temp_dir().join("sembrowse-offline-memory") })
+        Ok(Self {
+            conn,
+            offline_dir: std::env::temp_dir().join("tbro-offline-memory"),
+        })
     }
 
     #[must_use]
     pub fn schema_version(&self) -> u32 {
         self.conn
-            .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
+            .query_row(
+                "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+                [],
+                |r| r.get(0),
+            )
             .unwrap_or(0)
     }
 
@@ -170,7 +195,7 @@ impl Store {
     pub fn record_visit(&self, doc: &Document) -> Result<(), StoreError> {
         let Some(url) = &doc.url else { return Ok(()) };
         // Internal pages are navigation, not history worth keeping.
-        if url.scheme() == "sem" {
+        if sem_core::is_internal_scheme(url.scheme()) {
             return Ok(());
         }
         let url_s = url.as_str();
@@ -210,7 +235,8 @@ impl Store {
         } else {
             body
         };
-        self.conn.execute("DELETE FROM page_text WHERE url = ?1", [url])?;
+        self.conn
+            .execute("DELETE FROM page_text WHERE url = ?1", [url])?;
         self.conn.execute(
             "INSERT INTO page_text (url, title, body) VALUES (?1, ?2, ?3)",
             params![url, title, body],
@@ -249,7 +275,11 @@ impl Store {
              ORDER BY rank LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![q, limit], |r| {
-            Ok(SearchHit { url: r.get(0)?, title: r.get(1)?, snippet: r.get(2)? })
+            Ok(SearchHit {
+                url: r.get(0)?,
+                title: r.get(1)?,
+                snippet: r.get(2)?,
+            })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
@@ -276,8 +306,10 @@ impl Store {
     }
 
     pub fn delete_history(&self, url: &str) -> Result<(), StoreError> {
-        self.conn.execute("DELETE FROM history WHERE url = ?1", [url])?;
-        self.conn.execute("DELETE FROM page_text WHERE url = ?1", [url])?;
+        self.conn
+            .execute("DELETE FROM history WHERE url = ?1", [url])?;
+        self.conn
+            .execute("DELETE FROM page_text WHERE url = ?1", [url])?;
         Ok(())
     }
 
@@ -293,7 +325,9 @@ impl Store {
             return Ok(0);
         }
         let cutoff = schema::now_secs() - i64::from(retention_days) * 86_400;
-        let n = self.conn.execute("DELETE FROM history WHERE last_visit < ?1", [cutoff])?;
+        let n = self
+            .conn
+            .execute("DELETE FROM history WHERE last_visit < ?1", [cutoff])?;
         self.conn.execute(
             "DELETE FROM page_text WHERE url NOT IN (SELECT url FROM history)
              AND url NOT IN (SELECT url FROM offline)",
@@ -316,14 +350,18 @@ impl Store {
     }
 
     pub fn remove_bookmark(&self, url: &str) -> Result<bool, StoreError> {
-        Ok(self.conn.execute("DELETE FROM bookmarks WHERE url = ?1", [url])? > 0)
+        Ok(self
+            .conn
+            .execute("DELETE FROM bookmarks WHERE url = ?1", [url])?
+            > 0)
     }
 
     pub fn is_bookmarked(&self, url: &str) -> Result<bool, StoreError> {
-        let n: i64 =
-            self.conn.query_row("SELECT COUNT(*) FROM bookmarks WHERE url = ?1", [url], |r| {
-                r.get(0)
-            })?;
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM bookmarks WHERE url = ?1",
+            [url],
+            |r| r.get(0),
+        )?;
         Ok(n > 0)
     }
 
@@ -337,11 +375,99 @@ impl Store {
                 id: r.get(0)?,
                 url: r.get(1)?,
                 title: r.get(2)?,
-                tags: tags.split(',').filter(|t| !t.trim().is_empty()).map(str::to_string).collect(),
+                tags: tags
+                    .split(',')
+                    .filter(|t| !t.trim().is_empty())
+                    .map(str::to_string)
+                    .collect(),
                 added_at: r.get(4)?,
             })
         })?;
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    // -----------------------------------------------------------------
+    // Zap rules (§8)
+    // -----------------------------------------------------------------
+
+    /// Store an element-hiding rule. Re-zapping the same element refreshes its preview
+    /// rather than accumulating duplicates.
+    pub fn add_zap(&self, rule: &ZapRule) -> Result<i64, StoreError> {
+        self.conn.execute(
+            "INSERT INTO zap_rules (domain, selector, preview, created_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(domain, selector) DO UPDATE SET preview = excluded.preview",
+            params![
+                rule.domain.to_ascii_lowercase(),
+                rule.selector,
+                rule.preview,
+                schema::now_secs()
+            ],
+        )?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Every rule, newest first.
+    pub fn zaps(&self) -> Result<Vec<ZapRule>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, domain, selector, preview, created_at
+             FROM zap_rules ORDER BY domain ASC, created_at DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let created: i64 = r.get(4)?;
+            Ok(ZapRule {
+                id: r.get(0)?,
+                domain: r.get(1)?,
+                selector: r.get(2)?,
+                preview: r.get(3)?,
+                created_at: std::time::UNIX_EPOCH
+                    + std::time::Duration::from_secs(created.max(0) as u64),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+    }
+
+    /// The rules that apply to `host`, including wildcard rules.
+    ///
+    /// Domain scoping is decided in Rust rather than SQL because `example.com` has to
+    /// cover `www.example.com` too, and a `LIKE` that did the same job would also match
+    /// `notexample.com`.
+    pub fn zaps_for_host(&self, host: &str) -> Result<Vec<ZapRule>, StoreError> {
+        let mut all = self.zaps()?;
+        all.retain(|r| r.applies_to(host));
+        Ok(all)
+    }
+
+    /// Forget one rule by id.
+    pub fn remove_zap(&self, id: i64) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM zap_rules WHERE id = ?1", [id])?
+            > 0)
+    }
+
+    /// Forget every rule for one host, or all of them when `host` is `None`.
+    ///
+    /// This is the reset the zapper promises: what was hidden comes back on the next
+    /// load, and nothing else changes. A rule scoped to every site survives a per-host
+    /// reset — it was not made here, and clearing one site is not a request to drop it.
+    pub fn clear_zaps(&self, host: Option<&str>) -> Result<usize, StoreError> {
+        let Some(host) = host else {
+            return Ok(self.conn.execute("DELETE FROM zap_rules", [])?);
+        };
+        let doomed: Vec<i64> = self
+            .zaps_for_host(host)?
+            .iter()
+            .filter(|r| r.domain != sem_core::ALL_SITES)
+            .map(|r| r.id)
+            .filter(|id| *id != 0)
+            .collect();
+        let mut n = 0;
+        for id in doomed {
+            n += self
+                .conn
+                .execute("DELETE FROM zap_rules WHERE id = ?1", [id])?;
+        }
+        Ok(n)
     }
 
     /// Export bookmarks as JSON (§21.2).
@@ -369,13 +495,14 @@ impl Store {
              <TITLE>Bookmarks</TITLE>\n<H1>Bookmarks</H1>\n<DL><p>\n",
         );
         for b in self.bookmarks()? {
-            out.push_str(&format!(
-                "    <DT><A HREF=\"{}\" ADD_DATE=\"{}\" TAGS=\"{}\">{}</A>\n",
+            let _ = writeln!(
+                out,
+                "    <DT><A HREF=\"{}\" ADD_DATE=\"{}\" TAGS=\"{}\">{}</A>",
                 escape_html(&b.url),
                 b.added_at,
                 escape_html(&b.tags.join(",")),
                 escape_html(&b.title)
-            ));
+            );
         }
         out.push_str("</DL><p>\n");
         Ok(out)
@@ -388,13 +515,19 @@ impl Store {
         };
         let mut n = 0;
         for item in value {
-            let Some(url_s) = item.get("url").and_then(|u| u.as_str()) else { continue };
+            let Some(url_s) = item.get("url").and_then(|u| u.as_str()) else {
+                continue;
+            };
             let Ok(url) = Url::parse(url_s) else { continue };
             let title = item.get("title").and_then(|t| t.as_str()).unwrap_or("");
             let tags: Vec<String> = item
                 .get("tags")
                 .and_then(|t| t.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(str::to_string))
+                        .collect()
+                })
                 .unwrap_or_default();
             self.add_bookmark(&url, title, &tags)?;
             n += 1;
@@ -417,7 +550,13 @@ impl Store {
         self.conn.execute(
             "INSERT INTO downloads (url, path, bytes, content_type, started_at, finished_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?5)",
-            params![url, path.display().to_string(), bytes as i64, content_type, now],
+            params![
+                url,
+                path.display().to_string(),
+                bytes as i64,
+                content_type,
+                now
+            ],
         )?;
         Ok(())
     }
@@ -501,9 +640,10 @@ impl Store {
 
     pub fn clear_cookies(&self, domain: Option<&str>) -> Result<usize, StoreError> {
         Ok(match domain {
-            Some(d) => self
-                .conn
-                .execute("DELETE FROM cookies WHERE domain = ?1 OR domain LIKE ?2", params![d, format!("%.{d}")])?,
+            Some(d) => self.conn.execute(
+                "DELETE FROM cookies WHERE domain = ?1 OR domain LIKE ?2",
+                params![d, format!("%.{d}")],
+            )?,
             None => self.conn.execute("DELETE FROM cookies", [])?,
         })
     }
@@ -531,8 +671,10 @@ impl Store {
                     source,
                 })?;
             }
-            std::fs::write(&path, &json)
-                .map_err(|source| StoreError::Io { path: path.display().to_string(), source })?;
+            std::fs::write(&path, &json).map_err(|source| StoreError::Io {
+                path: path.display().to_string(),
+                source,
+            })?;
         }
 
         let now = schema::now_secs();
@@ -576,9 +718,11 @@ impl Store {
     pub fn load_offline(&self, url: &str) -> Result<Document, StoreError> {
         let row: Option<(String, i64)> = self
             .conn
-            .query_row("SELECT digest, schema_version FROM offline WHERE url = ?1", [url], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT digest, schema_version FROM offline WHERE url = ?1",
+                [url],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
         let Some((digest, version)) = row else {
             return Err(StoreError::NotSaved(url.to_string()));
@@ -591,8 +735,10 @@ impl Store {
             });
         }
         let path = self.offline_path(&digest);
-        let bytes = std::fs::read(&path)
-            .map_err(|source| StoreError::Io { path: path.display().to_string(), source })?;
+        let bytes = std::fs::read(&path).map_err(|source| StoreError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
         let mut doc: Document = serde_json::from_slice(&bytes)
             .map_err(|e| StoreError::Decode(format!("saved page is corrupt: {e}")))?;
         doc.source = sem_core::SourceKind::Offline;
@@ -622,7 +768,10 @@ impl Store {
 
     pub fn is_saved_offline(&self, url: &str) -> Result<bool, StoreError> {
         let n: i64 =
-            self.conn.query_row("SELECT COUNT(*) FROM offline WHERE url = ?1", [url], |r| r.get(0))?;
+            self.conn
+                .query_row("SELECT COUNT(*) FROM offline WHERE url = ?1", [url], |r| {
+                    r.get(0)
+                })?;
         Ok(n > 0)
     }
 
@@ -630,13 +779,18 @@ impl Store {
     pub fn delete_offline(&self, url: &str) -> Result<(), StoreError> {
         let digest: Option<String> = self
             .conn
-            .query_row("SELECT digest FROM offline WHERE url = ?1", [url], |r| r.get(0))
+            .query_row("SELECT digest FROM offline WHERE url = ?1", [url], |r| {
+                r.get(0)
+            })
             .optional()?;
-        self.conn.execute("DELETE FROM offline WHERE url = ?1", [url])?;
+        self.conn
+            .execute("DELETE FROM offline WHERE url = ?1", [url])?;
         if let Some(d) = digest {
-            let still_used: i64 = self
-                .conn
-                .query_row("SELECT COUNT(*) FROM offline WHERE digest = ?1", [&d], |r| r.get(0))?;
+            let still_used: i64 = self.conn.query_row(
+                "SELECT COUNT(*) FROM offline WHERE digest = ?1",
+                [&d],
+                |r| r.get(0),
+            )?;
             if still_used == 0 {
                 let _ = std::fs::remove_file(self.offline_path(&d));
             }
@@ -661,7 +815,12 @@ impl Store {
              ON CONFLICT(url) DO UPDATE SET
                  node_id = excluded.node_id, percent = excluded.percent,
                  updated_at = excluded.updated_at",
-            params![url, node.get() as i64, i64::from(percent), schema::now_secs()],
+            params![
+                url,
+                node.get() as i64,
+                i64::from(percent),
+                schema::now_secs()
+            ],
         )?;
         Ok(())
     }
@@ -715,7 +874,11 @@ pub struct PersistedCookie {
 pub fn fts_query(input: &str) -> String {
     let terms: Vec<String> = input
         .split_whitespace()
-        .map(|w| w.chars().filter(|c| c.is_alphanumeric() || *c == '\'').collect::<String>())
+        .map(|w| {
+            w.chars()
+                .filter(|c| c.is_alphanumeric() || *c == '\'')
+                .collect::<String>()
+        })
         .filter(|w| !w.is_empty())
         .map(|w| format!("\"{w}\"*"))
         .collect();
@@ -723,7 +886,10 @@ pub fn fts_query(input: &str) -> String {
 }
 
 fn escape_html(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 /// Convert a pattern badge back into a `PagePattern` for the history list.
@@ -744,6 +910,16 @@ pub fn display_title(entry: &HistoryEntry) -> SafeText {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use sem_core::{IdGen, Node, NodeKind, SourceKind, Span};
 
@@ -752,7 +928,12 @@ mod tests {
         d.url = Some(Url::parse(url).unwrap());
         d.title = SafeText::sanitize(title);
         let mut g = IdGen::new();
-        let p = Node::new(g.node(), NodeKind::Paragraph { spans: vec![Span::text(body)] });
+        let p = Node::new(
+            g.node(),
+            NodeKind::Paragraph {
+                spans: vec![Span::text(body)],
+            },
+        );
         d.root = Node::new(g.node(), NodeKind::Article { children: vec![p] });
         d
     }
@@ -764,6 +945,62 @@ mod tests {
     #[test]
     fn a_fresh_store_is_at_the_latest_schema() {
         assert_eq!(store().schema_version(), schema::latest_version());
+    }
+
+    #[test]
+    fn a_zap_rule_survives_and_scopes_to_its_site() {
+        let s = store();
+        s.add_zap(&ZapRule::new("example.com", ".promo").with_preview("Subscribe now"))
+            .unwrap();
+        s.add_zap(&ZapRule::new("other.test", "#ad")).unwrap();
+
+        let mine = s.zaps_for_host("www.example.com").unwrap();
+        assert_eq!(mine.len(), 1);
+        assert_eq!(mine[0].selector, ".promo");
+        assert_eq!(mine[0].preview, "Subscribe now");
+        assert!(s.zaps_for_host("unrelated.test").unwrap().is_empty());
+        assert_eq!(s.zaps().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn zapping_the_same_element_twice_is_still_one_rule() {
+        let s = store();
+        s.add_zap(&ZapRule::new("example.com", ".promo").with_preview("first"))
+            .unwrap();
+        s.add_zap(&ZapRule::new("example.com", ".promo").with_preview("second"))
+            .unwrap();
+        let all = s.zaps().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].preview, "second");
+    }
+
+    #[test]
+    fn resetting_one_site_leaves_the_others_and_the_global_rules_alone() {
+        let s = store();
+        s.add_zap(&ZapRule::new("example.com", ".promo")).unwrap();
+        s.add_zap(&ZapRule::new("other.test", "#ad")).unwrap();
+        s.add_zap(&ZapRule::new(sem_core::ALL_SITES, ".cookie-bar"))
+            .unwrap();
+
+        assert_eq!(s.clear_zaps(Some("example.com")).unwrap(), 1);
+        let left: Vec<String> = s.zaps().unwrap().into_iter().map(|r| r.domain).collect();
+        assert_eq!(left.len(), 2);
+        assert!(left.contains(&"other.test".to_string()));
+        assert!(left.contains(&sem_core::ALL_SITES.to_string()));
+
+        assert_eq!(s.clear_zaps(None).unwrap(), 2);
+        assert!(s.zaps().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_single_zap_rule_can_be_removed_by_id() {
+        let s = store();
+        s.add_zap(&ZapRule::new("example.com", ".a")).unwrap();
+        s.add_zap(&ZapRule::new("example.com", ".b")).unwrap();
+        let id = s.zaps().unwrap()[0].id;
+        assert!(s.remove_zap(id).unwrap());
+        assert!(!s.remove_zap(id).unwrap());
+        assert_eq!(s.zaps().unwrap().len(), 1);
     }
 
     #[test]
@@ -780,19 +1017,36 @@ mod tests {
 
     #[test]
     fn internal_pages_are_not_recorded() {
+        // Both spellings. The check used to name one scheme, so renaming the browser
+        // would have started filling history with visits to the settings page.
+        for internal in ["tbro://history", "sem://history", "tbro://settings"] {
+            let s = store();
+            let mut d = doc("https://a.test/x", "T", "b");
+            d.url = Some(Url::parse(internal).unwrap());
+            s.record_visit(&d).unwrap();
+            assert!(
+                s.history(10).unwrap().is_empty(),
+                "{internal} should not be recorded"
+            );
+        }
+        // And an ordinary page still is.
         let s = store();
-        let mut d = doc("https://a.test/x", "T", "b");
-        d.url = Some(Url::parse("sem://history").unwrap());
-        s.record_visit(&d).unwrap();
-        assert!(s.history(10).unwrap().is_empty());
+        s.record_visit(&doc("https://a.test/x", "T", "b")).unwrap();
+        assert_eq!(s.history(10).unwrap().len(), 1);
     }
 
     #[test]
     fn full_text_search_finds_pages_by_body() {
         // §30.12: search your own history full-text.
         let s = store();
-        s.record_visit(&doc("https://a.test/1", "Rust", "ownership and borrowing rules")).unwrap();
-        s.record_visit(&doc("https://a.test/2", "Go", "goroutines and channels")).unwrap();
+        s.record_visit(&doc(
+            "https://a.test/1",
+            "Rust",
+            "ownership and borrowing rules",
+        ))
+        .unwrap();
+        s.record_visit(&doc("https://a.test/2", "Go", "goroutines and channels"))
+            .unwrap();
 
         let hits = s.search_text("borrowing", 10).unwrap();
         assert_eq!(hits.len(), 1);
@@ -806,9 +1060,16 @@ mod tests {
     #[test]
     fn search_is_prefix_matching_and_diacritic_tolerant() {
         let s = store();
-        s.record_visit(&doc("https://a.test/1", "T", "ownership café")).unwrap();
-        assert!(!s.search_text("owner", 10).unwrap().is_empty(), "prefix match");
-        assert!(!s.search_text("cafe", 10).unwrap().is_empty(), "diacritic fold");
+        s.record_visit(&doc("https://a.test/1", "T", "ownership café"))
+            .unwrap();
+        assert!(
+            !s.search_text("owner", 10).unwrap().is_empty(),
+            "prefix match"
+        );
+        assert!(
+            !s.search_text("cafe", 10).unwrap().is_empty(),
+            "diacritic fold"
+        );
     }
 
     #[test]
@@ -822,7 +1083,8 @@ mod tests {
     #[test]
     fn search_with_hostile_input_does_not_error() {
         let s = store();
-        s.record_visit(&doc("https://a.test/1", "T", "body")).unwrap();
+        s.record_visit(&doc("https://a.test/1", "T", "body"))
+            .unwrap();
         for q in ["\"", "*", "AND OR NOT", "a\" OR \"1\"=\"1", "((("] {
             assert!(s.search_text(q, 10).is_ok(), "query {q:?} must not error");
         }
@@ -831,7 +1093,8 @@ mod tests {
     #[test]
     fn history_search_matches_title_and_url() {
         let s = store();
-        s.record_visit(&doc("https://example.test/rust", "Ownership", "b")).unwrap();
+        s.record_visit(&doc("https://example.test/rust", "Ownership", "b"))
+            .unwrap();
         assert_eq!(s.search_history("Owner", 10).unwrap().len(), 1);
         assert_eq!(s.search_history("example", 10).unwrap().len(), 1);
         assert!(s.search_history("zzz", 10).unwrap().is_empty());
@@ -841,8 +1104,10 @@ mod tests {
     fn history_is_ordered_newest_first_even_within_one_second() {
         // Two visits in the same second must still come back in the order they happened.
         let s = store();
-        s.record_visit(&doc("https://a.test/first", "First", "x")).unwrap();
-        s.record_visit(&doc("https://a.test/second", "Second", "y")).unwrap();
+        s.record_visit(&doc("https://a.test/first", "First", "x"))
+            .unwrap();
+        s.record_visit(&doc("https://a.test/second", "Second", "y"))
+            .unwrap();
         let h = s.history(10).unwrap();
         assert_eq!(h[0].url, "https://a.test/second");
         assert_eq!(h[1].url, "https://a.test/first");
@@ -851,11 +1116,16 @@ mod tests {
     #[test]
     fn history_can_be_deleted_and_cleared() {
         let s = store();
-        s.record_visit(&doc("https://a.test/1", "A", "alpha")).unwrap();
-        s.record_visit(&doc("https://a.test/2", "B", "beta")).unwrap();
+        s.record_visit(&doc("https://a.test/1", "A", "alpha"))
+            .unwrap();
+        s.record_visit(&doc("https://a.test/2", "B", "beta"))
+            .unwrap();
         s.delete_history("https://a.test/1").unwrap();
         assert_eq!(s.history(10).unwrap().len(), 1);
-        assert!(s.search_text("alpha", 10).unwrap().is_empty(), "index must follow the deletion");
+        assert!(
+            s.search_text("alpha", 10).unwrap().is_empty(),
+            "index must follow the deletion"
+        );
         s.clear_history().unwrap();
         assert!(s.history(10).unwrap().is_empty());
     }
@@ -874,7 +1144,8 @@ mod tests {
     fn bookmarks_round_trip_with_tags() {
         let s = store();
         let url = Url::parse("https://a.test/x").unwrap();
-        s.add_bookmark(&url, "Title", &["rust".into(), "reading".into()]).unwrap();
+        s.add_bookmark(&url, "Title", &["rust".into(), "reading".into()])
+            .unwrap();
         assert!(s.is_bookmarked(url.as_str()).unwrap());
         let marks = s.bookmarks().unwrap();
         assert_eq!(marks[0].tags, ["rust", "reading"]);
@@ -896,21 +1167,34 @@ mod tests {
     #[test]
     fn bookmarks_export_and_import_round_trip() {
         let s = store();
-        s.add_bookmark(&Url::parse("https://a.test/1").unwrap(), "One", &["x".into()]).unwrap();
-        s.add_bookmark(&Url::parse("https://a.test/2").unwrap(), "Two", &[]).unwrap();
+        s.add_bookmark(
+            &Url::parse("https://a.test/1").unwrap(),
+            "One",
+            &["x".into()],
+        )
+        .unwrap();
+        s.add_bookmark(&Url::parse("https://a.test/2").unwrap(), "Two", &[])
+            .unwrap();
         let json = s.export_bookmarks_json().unwrap();
 
         let s2 = store();
         assert_eq!(s2.import_bookmarks_json(&json).unwrap(), 2);
         assert_eq!(s2.bookmarks().unwrap().len(), 2);
-        assert_eq!(s2.bookmarks().unwrap()[0].tags.len() + s2.bookmarks().unwrap()[1].tags.len(), 1);
+        assert_eq!(
+            s2.bookmarks().unwrap()[0].tags.len() + s2.bookmarks().unwrap()[1].tags.len(),
+            1
+        );
     }
 
     #[test]
     fn netscape_export_escapes_html() {
         let s = store();
-        s.add_bookmark(&Url::parse("https://a.test/x").unwrap(), "A <script> & \"quote\"", &[])
-            .unwrap();
+        s.add_bookmark(
+            &Url::parse("https://a.test/x").unwrap(),
+            "A <script> & \"quote\"",
+            &[],
+        )
+        .unwrap();
         let html = s.export_bookmarks_netscape().unwrap();
         assert!(html.contains("&lt;script&gt;"));
         assert!(!html.contains("<script>"));
@@ -919,8 +1203,13 @@ mod tests {
     #[test]
     fn downloads_are_recorded() {
         let s = store();
-        s.record_download("https://a.test/f.pdf", Path::new("/tmp/f.pdf"), 1024, Some("application/pdf"))
-            .unwrap();
+        s.record_download(
+            "https://a.test/f.pdf",
+            Path::new("/tmp/f.pdf"),
+            1024,
+            Some("application/pdf"),
+        )
+        .unwrap();
         let d = s.downloads(10).unwrap();
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].bytes, 1024);
@@ -970,8 +1259,14 @@ mod tests {
         };
         s.save_cookies(&[
             base.clone(),
-            PersistedCookie { domain: "b.test".into(), ..base.clone() },
-            PersistedCookie { domain: "sub.a.test".into(), ..base },
+            PersistedCookie {
+                domain: "b.test".into(),
+                ..base.clone()
+            },
+            PersistedCookie {
+                domain: "sub.a.test".into(),
+                ..base
+            },
         ])
         .unwrap();
         assert_eq!(s.clear_cookies(Some("a.test")).unwrap(), 2);
@@ -983,7 +1278,11 @@ mod tests {
         // §30.13: save with dd, reopen with no network.
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(&dir.path().join("db.sqlite"), &dir.path().join("offline")).unwrap();
-        let d = doc("https://a.test/article", "Saved Article", "The body of the article.");
+        let d = doc(
+            "https://a.test/article",
+            "Saved Article",
+            "The body of the article.",
+        );
         let entry = s.save_offline(&d).unwrap();
         assert!(entry.bytes > 0);
         assert!(s.is_saved_offline("https://a.test/article").unwrap());
@@ -999,7 +1298,8 @@ mod tests {
     fn saved_pages_are_searchable_alongside_history() {
         let dir = tempfile::tempdir().unwrap();
         let s = Store::open(&dir.path().join("db.sqlite"), &dir.path().join("offline")).unwrap();
-        s.save_offline(&doc("https://a.test/x", "T", "a distinctive phrase here")).unwrap();
+        s.save_offline(&doc("https://a.test/x", "T", "a distinctive phrase here"))
+            .unwrap();
         assert_eq!(s.search_text("distinctive", 10).unwrap().len(), 1);
     }
 
@@ -1011,7 +1311,10 @@ mod tests {
         let d = doc("https://a.test/x", "T", "b");
         s.save_offline(&d).unwrap();
         s.conn
-            .execute("UPDATE offline SET schema_version = 999 WHERE url = 'https://a.test/x'", [])
+            .execute(
+                "UPDATE offline SET schema_version = 999 WHERE url = 'https://a.test/x'",
+                [],
+            )
             .unwrap();
 
         match s.load_offline("https://a.test/x") {
@@ -1026,7 +1329,10 @@ mod tests {
     #[test]
     fn an_unsaved_page_reports_not_saved() {
         let s = store();
-        assert!(matches!(s.load_offline("https://a.test/never"), Err(StoreError::NotSaved(_))));
+        assert!(matches!(
+            s.load_offline("https://a.test/never"),
+            Err(StoreError::NotSaved(_))
+        ));
     }
 
     #[test]
@@ -1049,7 +1355,10 @@ mod tests {
         let d = doc("https://a.test/x", "T", "b");
         let first = s.save_offline(&d).unwrap();
         let second = s.save_offline(&d).unwrap();
-        assert_eq!(first.digest, second.digest, "content addressing must dedupe");
+        assert_eq!(
+            first.digest, second.digest,
+            "content addressing must dedupe"
+        );
     }
 
     #[test]
@@ -1062,7 +1371,10 @@ mod tests {
         assert!(s.position("https://a.test/other").unwrap().is_none());
         // And updating replaces rather than duplicating.
         s.save_position("https://a.test/x", NodeId(99), 80).unwrap();
-        assert_eq!(s.position("https://a.test/x").unwrap().unwrap().node_id, NodeId(99));
+        assert_eq!(
+            s.position("https://a.test/x").unwrap().unwrap().node_id,
+            NodeId(99)
+        );
     }
 
     #[test]
@@ -1081,7 +1393,8 @@ mod tests {
         let offline = dir.path().join("offline");
         {
             let s = Store::open(&db, &offline).unwrap();
-            s.record_visit(&doc("https://a.test/x", "Persisted", "b")).unwrap();
+            s.record_visit(&doc("https://a.test/x", "Persisted", "b"))
+                .unwrap();
         }
         let s = Store::open(&db, &offline).unwrap();
         assert_eq!(s.history(10).unwrap()[0].title, "Persisted");

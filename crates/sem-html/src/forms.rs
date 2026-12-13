@@ -12,8 +12,8 @@
 use crate::dom::{Dom, NodeRef, DOCUMENT};
 use crate::labels::{infer_label, origin_hint};
 use sem_core::{
-    ChoiceOption, Encoding, Field, FieldKind, FieldState, Form, FormMethod,
-    IdGen, Inference, SafeText, SubmitButton,
+    ChoiceOption, Encoding, Field, FieldKind, FieldState, Form, FormMethod, IdGen, Inference,
+    SafeText, SubmitButton,
 };
 use std::collections::HashMap;
 use url::Url;
@@ -52,7 +52,10 @@ pub fn extract_forms(
         if !is_control(dom, r) {
             continue;
         }
-        let explicit = dom.node(r).attr("form").and_then(|id| by_id.get(id).copied());
+        let explicit = dom
+            .node(r)
+            .attr("form")
+            .and_then(|id| by_id.get(id).copied());
         let containing = dom.closest(r, &["form"]).filter(|f| *f != r);
         owner.insert(r, explicit.or(containing));
     }
@@ -76,7 +79,11 @@ pub fn extract_forms(
             is_control(dom, *r)
                 && owner.get(r).copied().flatten().is_none()
                 && !dom.node(*r).is_element("button")
-                && dom.node(*r).attr("type").map(str::to_ascii_lowercase).as_deref()
+                && dom
+                    .node(*r)
+                    .attr("type")
+                    .map(str::to_ascii_lowercase)
+                    .as_deref()
                     != Some("hidden")
         })
         .collect();
@@ -115,14 +122,17 @@ fn build_form(
         .unwrap_or_else(|| {
             // No base and no action: a placeholder that cannot be fetched but keeps the
             // form representable. `check_fetchable` refuses it later.
-            Url::parse("sem://form-without-action").unwrap_or_else(|_| {
-                unreachable!("the literal sem:// URL always parses")
-            })
+            Url::parse("tbro://form-without-action")
+                .unwrap_or_else(|_| unreachable!("the literal tbro:// URL always parses"))
         });
 
     let mut form = Form::new(ids.form(), action);
-    form.method = node.attr("method").map_or(FormMethod::Get, FormMethod::parse);
-    form.enctype = node.attr("enctype").map_or(Encoding::UrlEncoded, Encoding::parse);
+    form.method = node
+        .attr("method")
+        .map_or(FormMethod::Get, FormMethod::parse);
+    form.enctype = node
+        .attr("enctype")
+        .map_or(Encoding::UrlEncoded, Encoding::parse);
     form.name = node.attr("name").map(str::to_string);
     form.node_id = None;
     form.origin_hint = origin_hint(dom, form_node);
@@ -133,7 +143,9 @@ fn build_form(
 
     for &c in controls {
         let cnode = dom.node(c);
-        let Some(tag) = cnode.tag().map(std::string::ToString::to_string) else { continue };
+        let Some(tag) = cnode.tag().map(std::string::ToString::to_string) else {
+            continue;
+        };
 
         match tag.as_str() {
             "input" => {
@@ -154,7 +166,9 @@ fn build_form(
                         });
                         if checked {
                             let last = field.options.len() - 1;
-                            field.state = FieldState::Choice { selected: vec![last] };
+                            field.state = FieldState::Choice {
+                                selected: vec![last],
+                            };
                             field.initial = field.state.clone();
                         }
                         continue;
@@ -164,15 +178,20 @@ fn build_form(
                     // or preceding text, not from this one option.
                     let label = group_label(dom, c, &name);
                     let mut field = Field::new(ids.field(), FieldKind::Radio, label);
-                    field.name = if name.is_empty() { None } else { Some(name.clone()) };
+                    field.name = if name.is_empty() {
+                        None
+                    } else {
+                        Some(name.clone())
+                    };
                     field.options.push(ChoiceOption {
                         value,
                         label: SafeText::sanitize(opt_label).collapse_whitespace(),
                         disabled: cnode.has_attr("disabled"),
                         group: None,
                     });
-                    field.state =
-                        FieldState::Choice { selected: if checked { vec![0] } else { Vec::new() } };
+                    field.state = FieldState::Choice {
+                        selected: if checked { vec![0] } else { Vec::new() },
+                    };
                     field.initial = field.state.clone();
                     field.disabled = cnode.has_attr("disabled");
                     field.required = cnode.has_attr("required");
@@ -202,15 +221,19 @@ fn build_form(
                 field.required = cnode.has_attr("required");
                 field.disabled = cnode.has_attr("disabled");
                 field.readonly = cnode.has_attr("readonly");
-                field.placeholder =
-                    cnode.attr("placeholder").map(|p| SafeText::sanitize(p).collapse_whitespace());
+                field.placeholder = cnode
+                    .attr("placeholder")
+                    .map(|p| SafeText::sanitize(p).collapse_whitespace());
                 field.max_length = cnode.attr("maxlength").and_then(|v| v.parse().ok());
                 field.origin_hint = origin_hint(dom, c);
                 form.fields.push(field);
             }
             "select" => {
-                let mut field =
-                    Field::new(ids.field(), FieldKind::Select, infer_label(dom, c, FieldKind::Select));
+                let mut field = Field::new(
+                    ids.field(),
+                    FieldKind::Select,
+                    infer_label(dom, c, FieldKind::Select),
+                );
                 field.name = cnode.attr("name").map(str::to_string);
                 field.multiple = cnode.has_attr("multiple");
                 field.disabled = cnode.has_attr("disabled");
@@ -225,7 +248,9 @@ fn build_form(
                     }
                     let text = dom.collapsed_text(opt);
                     // Per HTML, a missing `value` means the option's text is the value.
-                    let value = onode.attr("value").map_or_else(|| text.clone(), str::to_string);
+                    let value = onode
+                        .attr("value")
+                        .map_or_else(|| text.clone(), str::to_string);
                     let group = dom
                         .closest(opt, &["optgroup"])
                         .and_then(|g| dom.node(g).attr("label").map(str::to_string))
@@ -258,8 +283,7 @@ fn build_form(
                     "button" => FieldKind::Button,
                     _ => FieldKind::Submit,
                 };
-                let mut field =
-                    Field::new(ids.field(), kind, infer_label(dom, c, kind));
+                let mut field = Field::new(ids.field(), kind, infer_label(dom, c, kind));
                 field.name = cnode.attr("name").map(str::to_string);
                 field.disabled = cnode.has_attr("disabled");
                 let text = dom.collapsed_text(c);
@@ -284,7 +308,11 @@ fn build_form(
     // A form with no explicit submit button still submits on Enter. Synthesize one so
     // `build_request` has something to activate and the UI has something to show.
     if form.submits.is_empty() {
-        let mut field = Field::new(ids.field(), FieldKind::Submit, Inference::fallback("Submit".into()));
+        let mut field = Field::new(
+            ids.field(),
+            FieldKind::Submit,
+            Inference::fallback("Submit".into()),
+        );
         field.name = None;
         let id = field.id;
         form.fields.push(field);
@@ -292,20 +320,28 @@ fn build_form(
     }
 
     form.label = Inference::fallback("Form".into());
-    ExtractedForm { form, node: form_node }
+    ExtractedForm {
+        form,
+        node: form_node,
+    }
 }
 
 fn make_input(dom: &Dom, c: NodeRef, kind: FieldKind, ids: &mut IdGen) -> Field {
     let cnode = dom.node(c);
     let label = if kind.is_button() {
-        let text = cnode.attr("value").map(str::to_string).unwrap_or_else(|| match kind {
-            FieldKind::Reset => "Reset".into(),
-            _ => "Submit".into(),
-        });
+        let text = cnode.attr("value").map_or_else(
+            || match kind {
+                FieldKind::Reset => "Reset".into(),
+                _ => "Submit".into(),
+            },
+            str::to_string,
+        );
         Inference::new(text, sem_core::InferenceSource::ExplicitLabel)
     } else if kind == FieldKind::Hidden {
         Inference::fallback(
-            cnode.attr("name").map_or_else(|| "Hidden field".to_string(), crate::labels::humanize),
+            cnode
+                .attr("name")
+                .map_or_else(|| "Hidden field".to_string(), crate::labels::humanize),
         )
     } else {
         infer_label(dom, c, kind)
@@ -319,8 +355,9 @@ fn make_input(dom: &Dom, c: NodeRef, kind: FieldKind, ids: &mut IdGen) -> Field 
     field.multiple = cnode.has_attr("multiple");
     field.max_length = cnode.attr("maxlength").and_then(|v| v.parse().ok());
     field.autocomplete = cnode.attr("autocomplete").map(str::to_ascii_lowercase);
-    field.placeholder =
-        cnode.attr("placeholder").map(|p| SafeText::sanitize(p).collapse_whitespace());
+    field.placeholder = cnode
+        .attr("placeholder")
+        .map(|p| SafeText::sanitize(p).collapse_whitespace());
 
     let value = cnode.attr("value").unwrap_or_default().to_string();
     field.state = match kind {
@@ -381,9 +418,16 @@ fn group_label(dom: &Dom, c: NodeRef, name: &str) -> Inference<String> {
         }
     }
     if name.is_empty() {
-        Inference::with_confidence("Choice field".into(), sem_core::InferenceSource::Fallback, 0.25)
+        Inference::with_confidence(
+            "Choice field".into(),
+            sem_core::InferenceSource::Fallback,
+            0.25,
+        )
     } else {
-        Inference::new(crate::labels::humanize(name), sem_core::InferenceSource::NameAttribute)
+        Inference::new(
+            crate::labels::humanize(name),
+            sem_core::InferenceSource::NameAttribute,
+        )
     }
 }
 
@@ -404,8 +448,11 @@ pub fn disambiguate(forms: &mut [ExtractedForm]) {
     for f in forms.iter() {
         *seen.entry(f.form.label.value.clone()).or_insert(0) += 1;
     }
-    let dupes: Vec<String> =
-        seen.iter().filter(|(_, n)| **n > 1).map(|(k, _)| k.clone()).collect();
+    let dupes: Vec<String> = seen
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(k, _)| k.clone())
+        .collect();
 
     // Two forms that share a label *and* a landmark still need telling apart, or the
     // inputs panel shows the same row twice and the user cannot pick. Number them in
@@ -415,7 +462,11 @@ pub fn disambiguate(forms: &mut [ExtractedForm]) {
         if !dupes.contains(&f.form.label.value) {
             continue;
         }
-        let key = format!("{}|{}", f.form.label.value, f.form.origin_hint.clone().unwrap_or_default());
+        let key = format!(
+            "{}|{}",
+            f.form.label.value,
+            f.form.origin_hint.clone().unwrap_or_default()
+        );
         let seen_before = used.entry(key).or_insert(0);
         *seen_before += 1;
         match (&f.form.origin_hint, *seen_before) {
@@ -443,7 +494,7 @@ pub fn disambiguate(forms: &mut [ExtractedForm]) {
             if field_labels.get(&field.label.value).copied().unwrap_or(0) > 1
                 && field.origin_hint.is_none()
             {
-                field.origin_hint = form_hint.clone();
+                field.origin_hint.clone_from(&form_hint);
             }
         }
     }
@@ -451,6 +502,16 @@ pub fn disambiguate(forms: &mut [ExtractedForm]) {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use crate::dom::parse;
 
@@ -496,8 +557,11 @@ mod tests {
                </fieldset></form>"#,
         );
         let form = &f[0].form;
-        let radios: Vec<&Field> =
-            form.fields.iter().filter(|x| x.kind == FieldKind::Radio).collect();
+        let radios: Vec<&Field> = form
+            .fields
+            .iter()
+            .filter(|x| x.kind == FieldKind::Radio)
+            .collect();
         assert_eq!(radios.len(), 1, "three inputs, one logical field");
         assert_eq!(radios[0].options.len(), 3);
         assert_eq!(radios[0].label.value, "Size");
@@ -514,7 +578,12 @@ mod tests {
                  <option value="de" selected>Germany</option></optgroup>
                </select></form>"#,
         );
-        let field = f[0].form.fields.iter().find(|x| x.kind == FieldKind::Select).unwrap();
+        let field = f[0]
+            .form
+            .fields
+            .iter()
+            .find(|x| x.kind == FieldKind::Select)
+            .unwrap();
         assert_eq!(field.label.value, "Country");
         assert_eq!(field.options.len(), 2);
         assert_eq!(field.options[0].group.as_ref().unwrap().as_str(), "Europe");
@@ -531,7 +600,9 @@ mod tests {
 
     #[test]
     fn option_text_is_the_value_when_value_is_absent() {
-        let f = forms_of(r#"<form method="post"><select name="x"><option>Blue</option></select></form>"#);
+        let f = forms_of(
+            r#"<form method="post"><select name="x"><option>Blue</option></select></form>"#,
+        );
         assert_eq!(f[0].form.build_request(None).body_string(), "x=Blue");
     }
 
@@ -543,7 +614,10 @@ mod tests {
         );
         let form = &f[0].form;
         let btn = &form.submits[0];
-        assert_eq!(btn.form_action.as_ref().unwrap().as_str(), "https://example.test/b");
+        assert_eq!(
+            btn.form_action.as_ref().unwrap().as_str(),
+            "https://example.test/b"
+        );
         assert_eq!(btn.form_method, Some(FormMethod::Get));
         let req = form.build_request(Some(btn.field_id));
         assert_eq!(req.url.as_str(), "https://example.test/b?q=1");
@@ -580,26 +654,39 @@ mod tests {
         assert_eq!(f[0].form.submits.len(), 1);
         // The synthetic button contributes no name/value pair.
         assert_eq!(f[0].form.build_request(None).body_string(), "");
-        assert_eq!(f[0].form.build_request(None).url.as_str(), "https://example.test/s?q=");
+        assert_eq!(
+            f[0].form.build_request(None).url.as_str(),
+            "https://example.test/s?q="
+        );
     }
 
     #[test]
     fn textarea_value_comes_from_its_text_content() {
-        let f = forms_of(r#"<form><label for="c">Comment</label><textarea id="c" name="body">draft text</textarea></form>"#);
-        let field = f[0].form.fields.iter().find(|x| x.kind == FieldKind::Textarea).unwrap();
+        let f = forms_of(
+            r#"<form><label for="c">Comment</label><textarea id="c" name="body">draft text</textarea></form>"#,
+        );
+        let field = f[0]
+            .form
+            .fields
+            .iter()
+            .find(|x| x.kind == FieldKind::Textarea)
+            .unwrap();
         assert_eq!(field.label.value, "Comment");
         assert_eq!(field.display_value(), "draft text");
     }
 
     #[test]
     fn checkbox_default_value_is_on() {
-        let f = forms_of(r#"<form method="post"><input type="checkbox" name="sub" checked></form>"#);
+        let f =
+            forms_of(r#"<form method="post"><input type="checkbox" name="sub" checked></form>"#);
         assert_eq!(f[0].form.build_request(None).body_string(), "sub=on");
     }
 
     #[test]
     fn multipart_enctype_is_read_from_the_form() {
-        let f = forms_of(r#"<form method="post" enctype="multipart/form-data"><input type="file" name="cv"></form>"#);
+        let f = forms_of(
+            r#"<form method="post" enctype="multipart/form-data"><input type="file" name="cv"></form>"#,
+        );
         assert_eq!(f[0].form.enctype, Encoding::Multipart);
     }
 
@@ -643,7 +730,10 @@ mod tests {
         );
         let labels: Vec<String> = f.iter().map(|x| x.form.display_label()).collect();
         assert_eq!(labels.len(), 2);
-        assert_ne!(labels[0], labels[1], "identical groups must be distinguishable: {labels:?}");
+        assert_ne!(
+            labels[0], labels[1],
+            "identical groups must be distinguishable: {labels:?}"
+        );
     }
 
     #[test]
@@ -662,8 +752,11 @@ mod tests {
         assert!(hints.iter().any(|h| h.as_deref() == Some("header")));
         assert!(hints.iter().any(|h| h.as_deref() == Some("footer")));
         // And the display labels differ, which is the point.
-        let labels: Vec<String> =
-            f.iter().flat_map(|x| x.form.visible_fields()).map(Field::display_label).collect();
+        let labels: Vec<String> = f
+            .iter()
+            .flat_map(|x| x.form.visible_fields())
+            .map(Field::display_label)
+            .collect();
         assert_ne!(labels[0], labels[1]);
     }
 
@@ -680,7 +773,10 @@ mod tests {
 
     #[test]
     fn form_limit_is_respected() {
-        let html = format!("<body>{}</body>", "<form><input name='x'></form>".repeat(50));
+        let html = format!(
+            "<body>{}</body>",
+            "<form><input name='x'></form>".repeat(50)
+        );
         let d = parse(&html, 500_000, 512);
         let mut ids = IdGen::new();
         let f = extract_forms(&d, None, &mut ids, 5);

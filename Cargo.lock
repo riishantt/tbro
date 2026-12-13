@@ -2454,59 +2454,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sembrowse"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "clap_complete",
- "clap_mangen",
- "crossterm",
- "futures-util",
- "image",
- "ratatui",
- "sem-classify",
- "sem-config",
- "sem-core",
- "sem-doc",
- "sem-engine",
- "sem-html",
- "sem-net",
- "sem-pdf",
- "sem-store",
- "sem-text",
- "sem-ui",
- "serde_json",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
-]
-
-[[package]]
-name = "sembrowse-tests"
-version = "0.1.0"
-dependencies = [
- "rusqlite",
- "sem-classify",
- "sem-config",
- "sem-core",
- "sem-doc",
- "sem-engine",
- "sem-html",
- "sem-net",
- "sem-pdf",
- "sem-store",
- "sem-text",
- "sem-ui",
- "serde_json",
- "tempfile",
- "url",
-]
-
-[[package]]
 name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2788,6 +2735,59 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "tbro"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "clap_complete",
+ "clap_mangen",
+ "crossterm",
+ "futures-util",
+ "image",
+ "ratatui",
+ "sem-classify",
+ "sem-config",
+ "sem-core",
+ "sem-doc",
+ "sem-engine",
+ "sem-html",
+ "sem-net",
+ "sem-pdf",
+ "sem-store",
+ "sem-text",
+ "sem-ui",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "tbro-tests"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
+ "sem-classify",
+ "sem-config",
+ "sem-core",
+ "sem-doc",
+ "sem-engine",
+ "sem-html",
+ "sem-net",
+ "sem-pdf",
+ "sem-store",
+ "sem-text",
+ "sem-ui",
+ "serde_json",
+ "tempfile",
+ "url",
 ]
 
 [[package]]

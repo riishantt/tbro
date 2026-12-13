@@ -11,8 +11,8 @@
 //! Terminals that do implement the UBA would double-apply it. `Settings::bidi_reorder`
 //! turns this off for those; the default is on because it is right far more often.
 
-use crate::wrap::{LineSpan, WrappedLine};
 use crate::width::display_width;
+use crate::wrap::{LineSpan, WrappedLine};
 use sem_core::{Direction, SafeText};
 use unicode_bidi::{BidiInfo, Level};
 use unicode_segmentation::UnicodeSegmentation;
@@ -45,9 +45,7 @@ pub fn contains_rtl(text: &str) -> bool {
     text.chars().any(|c| {
         matches!(
             unicode_bidi::bidi_class(c),
-            unicode_bidi::BidiClass::R
-                | unicode_bidi::BidiClass::AL
-                | unicode_bidi::BidiClass::AN
+            unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL | unicode_bidi::BidiClass::AN
         )
     })
 }
@@ -102,10 +100,10 @@ pub fn reorder_line(line: &WrappedLine, base: Direction) -> WrappedLine {
         // Arabic sentence stays bold after reordering.
         let mut pieces: Vec<(usize, usize)> = Vec::new();
         let mut piece_start = run.start;
-        let mut cur = attr_at(run.start) as *const LineSpan;
+        let mut cur = std::ptr::from_ref::<LineSpan>(attr_at(run.start));
         for (gi, g) in run_text.grapheme_indices(true) {
             let abs = run.start + gi;
-            let a = attr_at(abs) as *const LineSpan;
+            let a = std::ptr::from_ref::<LineSpan>(attr_at(abs));
             if !std::ptr::eq(a, cur) {
                 pieces.push((piece_start, abs));
                 piece_start = abs;
@@ -125,7 +123,11 @@ pub fn reorder_line(line: &WrappedLine, base: Direction) -> WrappedLine {
             }
             let src = attr_at(s);
             let piece = &text[s..e];
-            let rendered = if rtl { reverse_graphemes_mirrored(piece) } else { piece.to_string() };
+            let rendered = if rtl {
+                reverse_graphemes_mirrored(piece)
+            } else {
+                piece.to_string()
+            };
             out.push(LineSpan {
                 text: SafeText::sanitize(rendered),
                 style: src.style,
@@ -135,7 +137,11 @@ pub fn reorder_line(line: &WrappedLine, base: Direction) -> WrappedLine {
     }
 
     let width: usize = out.iter().map(|s| display_width(s.text.as_str())).sum();
-    WrappedLine { spans: out, indent: line.indent, width: width + line.indent }
+    WrappedLine {
+        spans: out,
+        indent: line.indent,
+        width: width + line.indent,
+    }
 }
 
 /// Reverse grapheme clusters and mirror paired punctuation.
@@ -155,7 +161,7 @@ fn reverse_graphemes_mirrored(s: &str) -> String {
     out
 }
 
-/// The common half of the Bidi_Mirrored set. Brackets read backwards otherwise.
+/// The common half of the `Bidi_Mirrored` set. Brackets read backwards otherwise.
 const fn mirror(c: char) -> char {
     match c {
         '(' => ')',
@@ -176,6 +182,16 @@ const fn mirror(c: char) -> char {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use crate::wrap::{wrap_spans, WrapOptions};
     use sem_core::Span;
@@ -210,7 +226,10 @@ mod tests {
         // A Latin run embedded in Arabic must not be reversed.
         let src = "قال Rust مرحبا";
         let visual = reorder_line(&line(src), Direction::Rtl).plain_text();
-        assert!(visual.contains("Rust"), "embedded LTR run got reversed: {visual:?}");
+        assert!(
+            visual.contains("Rust"),
+            "embedded LTR run got reversed: {visual:?}"
+        );
     }
 
     #[test]
@@ -227,7 +246,10 @@ mod tests {
 
     #[test]
     fn styles_survive_reordering() {
-        let bold = sem_core::Style { bold: true, ..sem_core::Style::plain() };
+        let bold = sem_core::Style {
+            bold: true,
+            ..sem_core::Style::plain()
+        };
         let spans = vec![
             Span::text("مرحبا "),
             Span::styled(SafeText::sanitize("Rust"), bold),
@@ -235,16 +257,29 @@ mod tests {
         ];
         let l = wrap_spans(&spans, WrapOptions::new(200)).remove(0);
         let r = reorder_line(&l, Direction::Rtl);
-        let bold_text: String =
-            r.spans.iter().filter(|s| s.style.bold).map(|s| s.text.to_string()).collect();
+        let bold_text: String = r
+            .spans
+            .iter()
+            .filter(|s| s.style.bold)
+            .map(|s| s.text.to_string())
+            .collect();
         assert_eq!(bold_text, "Rust");
     }
 
     #[test]
     fn auto_direction_resolves_from_first_strong_char() {
-        assert_eq!(resolve_direction("hello مرحبا", Direction::Auto), Direction::Ltr);
-        assert_eq!(resolve_direction("مرحبا hello", Direction::Auto), Direction::Rtl);
-        assert_eq!(resolve_direction("123 مرحبا", Direction::Auto), Direction::Rtl);
+        assert_eq!(
+            resolve_direction("hello مرحبا", Direction::Auto),
+            Direction::Ltr
+        );
+        assert_eq!(
+            resolve_direction("مرحبا hello", Direction::Auto),
+            Direction::Rtl
+        );
+        assert_eq!(
+            resolve_direction("123 مرحبا", Direction::Auto),
+            Direction::Rtl
+        );
         assert_eq!(resolve_direction("", Direction::Auto), Direction::Ltr);
     }
 

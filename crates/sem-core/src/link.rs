@@ -34,7 +34,10 @@ impl LinkRole {
     /// Shown in the links panel without pressing `L`.
     #[must_use]
     pub const fn shown_by_default(self) -> bool {
-        matches!(self, Self::Content | Self::Action | Self::External | Self::Pagination)
+        matches!(
+            self,
+            Self::Content | Self::Action | Self::External | Self::Pagination
+        )
     }
 
     #[must_use]
@@ -118,7 +121,10 @@ impl LinkRef {
             if path.is_empty() {
                 self.url.host_str().unwrap_or(self.url.as_str()).to_string()
             } else {
-                path.rsplit('/').next().unwrap_or(path).replace(['-', '_'], " ")
+                path.rsplit('/')
+                    .next()
+                    .unwrap_or(path)
+                    .replace(['-', '_'], " ")
             }
         } else {
             self.text.to_string()
@@ -129,9 +135,29 @@ impl LinkRef {
     #[must_use]
     pub fn is_generic_text(&self) -> bool {
         const GENERIC: &[&str] = &[
-            "click here", "here", "read more", "more", "link", "this", "learn more",
-            "continue", "details", "view", "see more", "…", "...", ">", ">>", "»",
-            "और पढ़ें", "阅读更多", "更多", "ver más", "leer más", "المزيد", "اقرأ المزيد",
+            "click here",
+            "here",
+            "read more",
+            "more",
+            "link",
+            "this",
+            "learn more",
+            "continue",
+            "details",
+            "view",
+            "see more",
+            "…",
+            "...",
+            ">",
+            ">>",
+            "»",
+            "और पढ़ें",
+            "阅读更多",
+            "更多",
+            "ver más",
+            "leer más",
+            "المزيد",
+            "اقرأ المزيد",
         ];
         let t = self.text.to_lowercase();
         let t = t.trim();
@@ -159,9 +185,16 @@ impl LinkIndex {
     /// Links shown without pressing `L`, best first.
     #[must_use]
     pub fn primary(&self) -> Vec<&LinkRef> {
-        let mut v: Vec<&LinkRef> =
-            self.links.iter().filter(|l| l.role.shown_by_default()).collect();
-        v.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        let mut v: Vec<&LinkRef> = self
+            .links
+            .iter()
+            .filter(|l| l.role.shown_by_default())
+            .collect();
+        v.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         v
     }
 
@@ -174,7 +207,10 @@ impl LinkIndex {
     /// How many links `L` would additionally reveal.
     #[must_use]
     pub fn hidden_count(&self) -> usize {
-        self.links.iter().filter(|l| !l.role.shown_by_default()).count()
+        self.links
+            .iter()
+            .filter(|l| !l.role.shown_by_default())
+            .count()
     }
 
     #[must_use]
@@ -185,13 +221,17 @@ impl LinkIndex {
     /// The `]]` target.
     #[must_use]
     pub fn next_page(&self) -> Option<&LinkRef> {
-        self.links.iter().find(|l| l.page_rel == Some(PageRel::Next))
+        self.links
+            .iter()
+            .find(|l| l.page_rel == Some(PageRel::Next))
     }
 
     /// The `[[` target.
     #[must_use]
     pub fn prev_page(&self) -> Option<&LinkRef> {
-        self.links.iter().find(|l| l.page_rel == Some(PageRel::Prev))
+        self.links
+            .iter()
+            .find(|l| l.page_rel == Some(PageRel::Prev))
     }
 
     #[must_use]
@@ -207,23 +247,49 @@ impl LinkIndex {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn link(id: u32, url: &str, text: &str, role: LinkRole, score: f32) -> LinkRef {
         LinkRef {
             role,
             score,
-            ..LinkRef::new(LinkId(id), Url::parse(url).unwrap(), SafeText::sanitize(text))
+            ..LinkRef::new(
+                LinkId(id),
+                Url::parse(url).unwrap(),
+                SafeText::sanitize(text),
+            )
         }
     }
 
     #[test]
     fn primary_hides_nav_and_footer_and_counts_them() {
         let idx = LinkIndex::new(vec![
-            link(0, "https://a.test/article", "Real article", LinkRole::Content, 0.9),
+            link(
+                0,
+                "https://a.test/article",
+                "Real article",
+                LinkRole::Content,
+                0.9,
+            ),
             link(1, "https://a.test/home", "Home", LinkRole::Navigation, 0.1),
             link(2, "https://a.test/tos", "Terms", LinkRole::Footer, 0.05),
-            link(3, "https://a.test/buy", "Add to cart", LinkRole::Action, 0.8),
+            link(
+                3,
+                "https://a.test/buy",
+                "Add to cart",
+                LinkRole::Action,
+                0.8,
+            ),
         ]);
         let primary = idx.primary();
         assert_eq!(primary.len(), 2);
@@ -237,13 +303,25 @@ mod tests {
             let l = link(0, "https://a.test/x", t, LinkRole::Content, 0.0);
             assert!(l.is_generic_text(), "{t:?} should be generic");
         }
-        assert!(!link(0, "https://a.test/x", "Rust ownership rules", LinkRole::Content, 0.0)
-            .is_generic_text());
+        assert!(!link(
+            0,
+            "https://a.test/x",
+            "Rust ownership rules",
+            LinkRole::Content,
+            0.0
+        )
+        .is_generic_text());
     }
 
     #[test]
     fn empty_anchor_text_falls_back_to_the_url_slug() {
-        let l = link(0, "https://a.test/blog/rust-ownership", "", LinkRole::Content, 0.0);
+        let l = link(
+            0,
+            "https://a.test/blog/rust-ownership",
+            "",
+            LinkRole::Content,
+            0.0,
+        );
         assert_eq!(l.display_text(), "rust ownership");
     }
 

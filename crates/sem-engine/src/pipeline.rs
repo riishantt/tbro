@@ -50,6 +50,18 @@ pub struct Parsed {
     pub classification: sem_classify::ClassificationReport,
 }
 
+/// Element-hiding rules to apply while parsing this response.
+///
+/// Borrowed rather than owned: the ad blocker and the profile database each hold their
+/// own rules for the life of the process, and a page load should not copy either.
+#[derive(Default, Clone, Copy)]
+pub struct PageFilters<'a> {
+    /// The ad blocker, for the filter lists' element-hiding rules.
+    pub filter: Option<&'a sem_net::ContentFilter>,
+    /// The user's zap rules, already narrowed to this page's host.
+    pub zaps: Option<&'a [sem_core::ZapRule]>,
+}
+
 /// Turn a fetched response into a classified document.
 ///
 /// Infallible: every failure mode produces a document that explains itself, because the
@@ -61,6 +73,24 @@ pub fn parse_response(
     url: Option<&Url>,
     declared_content_type: Option<&str>,
     settings: &Settings,
+) -> Parsed {
+    parse_response_with(
+        bytes,
+        url,
+        declared_content_type,
+        settings,
+        PageFilters::default(),
+    )
+}
+
+/// Turn a fetched response into a classified document, hiding what `filters` selects.
+#[must_use]
+pub fn parse_response_with(
+    bytes: &[u8],
+    url: Option<&Url>,
+    declared_content_type: Option<&str>,
+    settings: &Settings,
+    filters: PageFilters<'_>,
 ) -> Parsed {
     let path = url.map_or("", Url::path);
     let kind = sem_net::detect(declared_content_type, bytes, path);
@@ -81,17 +111,22 @@ pub fn parse_response(
         ContentKind::Feed => {
             // A feed that fails to parse is probably XML we misidentified; fall through
             // to the HTML adapter rather than showing nothing.
-            match sem_doc::parse_feed(bytes, url) {
-                Some(doc) => (doc, AdapterUsed::Feed),
-                None => {
-                    let decoded = sem_net::decode(bytes, charset.as_deref());
-                    (parse_html_with(&decoded.text, url, settings, &decoded), AdapterUsed::Html)
-                }
+            if let Some(doc) = sem_doc::parse_feed(bytes, url) {
+                (doc, AdapterUsed::Feed)
+            } else {
+                let decoded = sem_net::decode(bytes, charset.as_deref());
+                (
+                    parse_html_with(&decoded.text, url, settings, &decoded, filters),
+                    AdapterUsed::Html,
+                )
             }
         }
         ContentKind::Html | ContentKind::Xml => {
             let decoded = sem_net::decode(bytes, charset.as_deref());
-            (parse_html_with(&decoded.text, url, settings, &decoded), AdapterUsed::Html)
+            (
+                parse_html_with(&decoded.text, url, settings, &decoded, filters),
+                AdapterUsed::Html,
+            )
         }
         ContentKind::Markdown => {
             let decoded = sem_net::decode(bytes, charset.as_deref());
@@ -109,14 +144,21 @@ pub fn parse_response(
         | ContentKind::Audio
         | ContentKind::Video
         | ContentKind::Archive
-        | ContentKind::Binary => (unsupported_document(url, kind, bytes.len()), AdapterUsed::Unsupported),
+        | ContentKind::Binary => (
+            unsupported_document(url, kind, bytes.len()),
+            AdapterUsed::Unsupported,
+        ),
     };
 
     // Classification runs on every document, whatever produced it — the point of having
     // one internal model.
     let classification = sem_classify::classify_document(&mut document);
 
-    Parsed { document, adapter, classification }
+    Parsed {
+        document,
+        adapter,
+        classification,
+    }
 }
 
 fn parse_html_with(
@@ -124,15 +166,61 @@ fn parse_html_with(
     url: Option<&Url>,
     settings: &Settings,
     decoded: &sem_net::Decoded,
+    filters: PageFilters<'_>,
 ) -> Document {
     let opts = sem_html::HtmlOptions {
         limits: settings.limits,
         boilerplate_removal: settings.privacy.boilerplate_removal,
         homograph_warnings: settings.privacy.homograph_warnings,
     };
-    let mut doc = sem_html::parse_html(text, url, &opts);
+
+    let host = url.and_then(Url::host_str).unwrap_or_default();
+    let user = filters
+        .zaps
+        .map(|rules| sem_core::SelectorIndex::new(sem_core::active_selectors(rules, host)));
+
+    let cosmetic = cosmetic_index(text, url, settings, filters);
+
+    let mut doc = sem_html::parse_html_with_rules(
+        text,
+        url,
+        &opts,
+        sem_html::HidingRules {
+            cosmetic: cosmetic.as_ref(),
+            user: user.as_ref(),
+        },
+    );
     note_encoding(&mut doc, decoded);
     doc
+}
+
+/// Ask the ad blocker which of its element-hiding rules this page needs.
+///
+/// The awkward shape here is the cost of doing it properly. Generic hiding rules number
+/// in the tens of thousands, and the engine will only name the ones relevant to classes
+/// and ids the page actually contains — which means the markup has to be scanned before
+/// the rules can be asked for. Scanning it with a regex-ish pass rather than a second
+/// full parse keeps that to one cheap sweep over the source text.
+fn cosmetic_index(
+    text: &str,
+    url: Option<&Url>,
+    settings: &Settings,
+    filters: PageFilters<'_>,
+) -> Option<sem_core::SelectorIndex> {
+    if !settings.privacy.ad_blocking || !settings.privacy.cosmetic_filtering {
+        return None;
+    }
+    let filter = filters.filter?;
+    if !filter.is_enabled() {
+        return None;
+    }
+    let url = url?;
+    let (classes, ids) = sem_html::scan_class_and_id_attributes(text);
+    let rules = filter.cosmetic(url, &classes, &ids);
+    if rules.hide.is_empty() {
+        return None;
+    }
+    Some(sem_core::SelectorIndex::from_text(rules.hide))
 }
 
 /// Say so when the character encoding was a guess (§17 — never hide what we inferred).
@@ -145,7 +233,10 @@ fn note_encoding(doc: &mut Document, decoded: &sem_net::Decoded) {
                 decoded.encoding
             )
         } else {
-            format!("The character encoding was not declared; text was decoded as {}.", decoded.encoding)
+            format!(
+                "The character encoding was not declared; text was decoded as {}.",
+                decoded.encoding
+            )
         };
         doc.capabilities.note(NoteCode::EncodingGuessed, detail);
     }
@@ -179,7 +270,10 @@ fn unsupported_document(url: Option<&Url>, kind: ContentKind, bytes: usize) -> D
     children.push(Node::new(ids.node(), NodeKind::Divider));
     children.push(Node::new(
         ids.node(),
-        NodeKind::Heading { level: 2, spans: vec![Span::text("Options")] },
+        NodeKind::Heading {
+            level: 2,
+            spans: vec![Span::text("Options")],
+        },
     ));
     for (key, what) in [
         ("d", "Download it"),
@@ -192,7 +286,11 @@ fn unsupported_document(url: Option<&Url>, kind: ContentKind, bytes: usize) -> D
                 spans: vec![
                     Span::styled(
                         SafeText::sanitize(format!("[{key}]  ")),
-                        Style { code: true, bold: true, ..Style::plain() },
+                        Style {
+                            code: true,
+                            bold: true,
+                            ..Style::plain()
+                        },
                     ),
                     Span::text(what),
                 ],
@@ -213,10 +311,8 @@ fn unsupported_document(url: Option<&Url>, kind: ContentKind, bytes: usize) -> D
             |s| SafeText::sanitize(s).collapse_whitespace(),
         );
     doc.status = PageStatus::UnsupportedContent;
-    doc.capabilities.note(
-        NoteCode::Other,
-        PageStatus::UnsupportedContent.explain(),
-    );
+    doc.capabilities
+        .note(NoteCode::Other, PageStatus::UnsupportedContent.explain());
     doc.capabilities.extraction_confidence = 1.0;
     doc
 }
@@ -234,7 +330,9 @@ pub fn apply_http_status(doc: &mut Document, http_status: u16) {
             doc.capabilities.login_required = true;
             doc.capabilities.note(
                 NoteCode::Other,
-                format!("The server returned {http_status}, which means this content requires sign-in."),
+                format!(
+                    "The server returned {http_status}, which means this content requires sign-in."
+                ),
             );
             doc.status = PageStatus::LoginRequired;
         }
@@ -275,6 +373,16 @@ pub fn apply_blocked_count(doc: &mut Document, blocked: u32) {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn settings() -> Settings {
@@ -300,7 +408,12 @@ mod tests {
     #[test]
     fn markdown_is_routed_by_path() {
         let u = Url::parse("https://a.test/README.md").unwrap();
-        let p = parse_response(b"# Title\n\nBody.", Some(&u), Some("text/plain"), &settings());
+        let p = parse_response(
+            b"# Title\n\nBody.",
+            Some(&u),
+            Some("text/plain"),
+            &settings(),
+        );
         assert_eq!(p.adapter, AdapterUsed::Markdown);
         assert_eq!(p.document.title.as_str(), "Title");
     }
@@ -329,19 +442,32 @@ mod tests {
 
     #[test]
     fn a_pdf_is_routed_by_its_magic_number() {
-        let p = parse_response(b"%PDF-1.4\nbroken", Some(&url()), Some("application/octet-stream"), &settings());
+        let p = parse_response(
+            b"%PDF-1.4\nbroken",
+            Some(&url()),
+            Some("application/octet-stream"),
+            &settings(),
+        );
         assert_eq!(p.adapter, AdapterUsed::Pdf);
         assert_eq!(p.document.source, sem_core::SourceKind::Pdf);
     }
 
     #[test]
     fn binary_content_gets_an_honest_page_with_options() {
-        let p = parse_response(&[0u8, 1, 2, 3, 4, 5, 6, 7], Some(&url()), Some("application/zip"), &settings());
+        let p = parse_response(
+            &[0u8, 1, 2, 3, 4, 5, 6, 7],
+            Some(&url()),
+            Some("application/zip"),
+            &settings(),
+        );
         assert_eq!(p.adapter, AdapterUsed::Unsupported);
         assert_eq!(p.document.status, PageStatus::UnsupportedContent);
         let text = p.document.plain_text();
         assert!(text.contains("cannot be shown"));
-        assert!(text.contains("[d]"), "the user must be offered a way forward");
+        assert!(
+            text.contains("[d]"),
+            "the user must be offered a way forward"
+        );
     }
 
     #[test]
@@ -366,7 +492,12 @@ mod tests {
     #[test]
     fn a_guessed_encoding_is_reported() {
         // Latin-1 bytes with no declared charset.
-        let p = parse_response(b"<html><body><p>caf\xe9</p></body></html>", Some(&url()), Some("text/html"), &settings());
+        let p = parse_response(
+            b"<html><body><p>caf\xe9</p></body></html>",
+            Some(&url()),
+            Some("text/html"),
+            &settings(),
+        );
         assert!(p.document.capabilities.has(NoteCode::EncodingGuessed));
         assert!(p.document.plain_text().contains("café"));
     }
@@ -391,13 +522,26 @@ mod tests {
             &settings(),
         );
         apply_http_status(&mut p.document, 404);
-        assert!(p.document.plain_text().contains("Not found"), "the server's page must survive");
-        assert!(p.document.capabilities.notes.iter().any(|n| n.detail.as_str().contains("404")));
+        assert!(
+            p.document.plain_text().contains("Not found"),
+            "the server's page must survive"
+        );
+        assert!(p
+            .document
+            .capabilities
+            .notes
+            .iter()
+            .any(|n| n.detail.as_str().contains("404")));
     }
 
     #[test]
     fn a_401_marks_the_page_as_needing_sign_in() {
-        let mut p = parse_response(b"<html><body>Denied</body></html>", Some(&url()), Some("text/html"), &settings());
+        let mut p = parse_response(
+            b"<html><body>Denied</body></html>",
+            Some(&url()),
+            Some("text/html"),
+            &settings(),
+        );
         apply_http_status(&mut p.document, 401);
         assert!(p.document.capabilities.login_required);
         assert_eq!(p.document.status, PageStatus::LoginRequired);
@@ -405,10 +549,20 @@ mod tests {
 
     #[test]
     fn blocked_request_counts_reach_the_capability_report() {
-        let mut p = parse_response(b"<html><body>x</body></html>", Some(&url()), Some("text/html"), &settings());
+        let mut p = parse_response(
+            b"<html><body>x</body></html>",
+            Some(&url()),
+            Some("text/html"),
+            &settings(),
+        );
         apply_blocked_count(&mut p.document, 34);
         assert_eq!(p.document.capabilities.blocked_requests, 34);
-        assert!(p.document.capabilities.status_flags().iter().any(|f| f.contains("34 blocked")));
+        assert!(p
+            .document
+            .capabilities
+            .status_flags()
+            .iter()
+            .any(|f| f.contains("34 blocked")));
     }
 
     #[test]
@@ -422,7 +576,8 @@ mod tests {
     #[test]
     fn hostile_html_is_sanitized_before_it_reaches_the_document() {
         let p = parse_response(
-            "<html><body><p>\u{1b}[31mred\u{1b}]52;c;x\u{7}\u{202e}evil</p></body></html>".as_bytes(),
+            "<html><body><p>\u{1b}[31mred\u{1b}]52;c;x\u{7}\u{202e}evil</p></body></html>"
+                .as_bytes(),
             Some(&url()),
             Some("text/html"),
             &settings(),

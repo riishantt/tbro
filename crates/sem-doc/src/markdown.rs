@@ -66,7 +66,10 @@ struct TableState {
 }
 
 enum Frame {
-    Block { kind: FrameKind, children: Vec<Node> },
+    Block {
+        kind: FrameKind,
+        children: Vec<Node>,
+    },
 }
 
 enum FrameKind {
@@ -141,8 +144,10 @@ impl<'a> Builder<'a> {
                     img.alt.push_str(&t);
                     return;
                 }
-                if let Some(Frame::Block { kind: FrameKind::Code { text, .. }, .. }) =
-                    self.stack.last_mut()
+                if let Some(Frame::Block {
+                    kind: FrameKind::Code { text, .. },
+                    ..
+                }) = self.stack.last_mut()
                 {
                     text.push_str(&t);
                     return;
@@ -154,8 +159,13 @@ impl<'a> Builder<'a> {
             }
             Event::Code(c) => {
                 let safe = self.safe(&c);
-                let mut sp =
-                    Span::styled(safe, self.style.merge(Style { code: true, ..Style::plain() }));
+                let mut sp = Span::styled(
+                    safe,
+                    self.style.merge(Style {
+                        code: true,
+                        ..Style::plain()
+                    }),
+                );
                 sp.link = self.link;
                 self.spans.push(sp);
             }
@@ -177,16 +187,27 @@ impl<'a> Builder<'a> {
             }
             Event::FootnoteReference(name) => {
                 let safe = self.safe(&format!("[{name}]"));
-                self.spans
-                    .push(Span::styled(safe, self.style.merge(Style { sup: true, ..Style::plain() })));
+                self.spans.push(Span::styled(
+                    safe,
+                    self.style.merge(Style {
+                        sup: true,
+                        ..Style::plain()
+                    }),
+                ));
             }
             Event::TaskListMarker(done) => {
-                self.spans.push(Span::text(if done { "[x] " } else { "[ ] " }));
+                self.spans
+                    .push(Span::text(if done { "[x] " } else { "[ ] " }));
             }
             Event::InlineMath(m) | Event::DisplayMath(m) => {
                 let safe = self.safe(&m);
-                self.spans
-                    .push(Span::styled(safe, self.style.merge(Style { code: true, ..Style::plain() })));
+                self.spans.push(Span::styled(
+                    safe,
+                    self.style.merge(Style {
+                        code: true,
+                        ..Style::plain()
+                    }),
+                ));
             }
         }
     }
@@ -195,7 +216,10 @@ impl<'a> Builder<'a> {
         match tag {
             Tag::Paragraph => {
                 self.flush_paragraph();
-                self.stack.push(Frame::Block { kind: FrameKind::Paragraph, children: Vec::new() });
+                self.stack.push(Frame::Block {
+                    kind: FrameKind::Paragraph,
+                    children: Vec::new(),
+                });
             }
             Tag::Heading { level, id, .. } => {
                 self.flush_paragraph();
@@ -209,19 +233,29 @@ impl<'a> Builder<'a> {
             }
             Tag::BlockQuote(_) => {
                 self.flush_paragraph();
-                self.stack.push(Frame::Block { kind: FrameKind::Quote, children: Vec::new() });
+                self.stack.push(Frame::Block {
+                    kind: FrameKind::Quote,
+                    children: Vec::new(),
+                });
             }
             Tag::CodeBlock(kind) => {
                 self.flush_paragraph();
                 let lang = match kind {
                     CodeBlockKind::Fenced(l) => {
                         let l = l.split_whitespace().next().unwrap_or("").to_string();
-                        if l.is_empty() { None } else { Some(l) }
+                        if l.is_empty() {
+                            None
+                        } else {
+                            Some(l)
+                        }
                     }
                     CodeBlockKind::Indented => None,
                 };
                 self.stack.push(Frame::Block {
-                    kind: FrameKind::Code { lang, text: String::new() },
+                    kind: FrameKind::Code {
+                        lang,
+                        text: String::new(),
+                    },
                     children: Vec::new(),
                 });
             }
@@ -230,19 +264,24 @@ impl<'a> Builder<'a> {
                 self.stack.push(Frame::Block {
                     kind: FrameKind::List {
                         ordered: start.is_some(),
-                        start: start.map_or(1, |s| s as i64),
+                        start: start.map_or(1, |s| i64::try_from(s).unwrap_or(1)),
                     },
                     children: Vec::new(),
                 });
             }
             Tag::Item => {
                 self.flush_paragraph();
-                self.stack.push(Frame::Block { kind: FrameKind::ListItem, children: Vec::new() });
+                self.stack.push(Frame::Block {
+                    kind: FrameKind::ListItem,
+                    children: Vec::new(),
+                });
             }
             Tag::Emphasis => self.style.italic = true,
             Tag::Strong => self.style.bold = true,
             Tag::Strikethrough => self.style.strike = true,
-            Tag::Link { dest_url, title, .. } => {
+            Tag::Link {
+                dest_url, title, ..
+            } => {
                 if let Some(url) = self.resolve(&dest_url) {
                     let id = self.ids.link();
                     let mut l = LinkRef::new(id, url, SafeText::empty());
@@ -255,11 +294,17 @@ impl<'a> Builder<'a> {
                     self.link = Some(id);
                 }
             }
-            Tag::Image { dest_url, title, .. } => {
+            Tag::Image {
+                dest_url, title, ..
+            } => {
                 self.image = Some(PendingImage {
                     src: dest_url.to_string(),
                     alt: String::new(),
-                    title: if title.is_empty() { None } else { Some(title.to_string()) },
+                    title: if title.is_empty() {
+                        None
+                    } else {
+                        Some(title.to_string())
+                    },
                 });
             }
             Tag::Table(alignments) => {
@@ -281,10 +326,19 @@ impl<'a> Builder<'a> {
             Tag::FootnoteDefinition(name) => {
                 self.flush_paragraph();
                 let safe = self.safe(&format!("[{name}]"));
-                self.spans.push(Span::styled(safe, Style { bold: true, ..Style::plain() }));
+                self.spans.push(Span::styled(
+                    safe,
+                    Style {
+                        bold: true,
+                        ..Style::plain()
+                    },
+                ));
             }
-            Tag::HtmlBlock | Tag::MetadataBlock(_) | Tag::DefinitionList
-            | Tag::DefinitionListTitle | Tag::DefinitionListDefinition => {}
+            Tag::HtmlBlock
+            | Tag::MetadataBlock(_)
+            | Tag::DefinitionList
+            | Tag::DefinitionListTitle
+            | Tag::DefinitionListDefinition => {}
         }
     }
 
@@ -302,9 +356,10 @@ impl<'a> Builder<'a> {
             TagEnd::Heading(_) => {
                 let spans = self.take_spans();
                 let (level, id) = match self.stack.last() {
-                    Some(Frame::Block { kind: FrameKind::Heading { level, id }, .. }) => {
-                        (*level, id.clone())
-                    }
+                    Some(Frame::Block {
+                        kind: FrameKind::Heading { level, id },
+                        ..
+                    }) => (*level, id.clone()),
                     _ => (1, None),
                 };
                 self.pop_frame();
@@ -326,15 +381,22 @@ impl<'a> Builder<'a> {
                 self.flush_paragraph();
                 let children = self.pop_children();
                 if !children.is_empty() {
-                    let n = Node::new(self.ids.node(), NodeKind::Quote { children, cite: None });
+                    let n = Node::new(
+                        self.ids.node(),
+                        NodeKind::Quote {
+                            children,
+                            cite: None,
+                        },
+                    );
                     self.push_block(n);
                 }
             }
             TagEnd::CodeBlock => {
                 let (lang, text) = match self.stack.last() {
-                    Some(Frame::Block { kind: FrameKind::Code { lang, text }, .. }) => {
-                        (lang.clone(), text.clone())
-                    }
+                    Some(Frame::Block {
+                        kind: FrameKind::Code { lang, text },
+                        ..
+                    }) => (lang.clone(), text.clone()),
                     _ => (None, String::new()),
                 };
                 self.pop_frame();
@@ -347,14 +409,22 @@ impl<'a> Builder<'a> {
             TagEnd::List(_) => {
                 self.flush_paragraph();
                 let (ordered, start) = match self.stack.last() {
-                    Some(Frame::Block { kind: FrameKind::List { ordered, start }, .. }) => {
-                        (*ordered, *start)
-                    }
+                    Some(Frame::Block {
+                        kind: FrameKind::List { ordered, start },
+                        ..
+                    }) => (*ordered, *start),
                     _ => (false, 1),
                 };
                 let items = self.pop_children();
                 if !items.is_empty() {
-                    let n = Node::new(self.ids.node(), NodeKind::List { ordered, start, items });
+                    let n = Node::new(
+                        self.ids.node(),
+                        NodeKind::List {
+                            ordered,
+                            start,
+                            items,
+                        },
+                    );
                     self.push_block(n);
                 }
             }
@@ -400,16 +470,21 @@ impl<'a> Builder<'a> {
                     // The image is a block in reading order, so any inline text collected
                     // before it is emitted as its own paragraph first. That is what keeps
                     // "text, image, text" in exactly that order.
-                    if !self.spans.iter().all(Span::is_blank) {
+                    if self.spans.iter().all(Span::is_blank) {
+                        self.spans.clear();
+                    } else {
                         let spans = self.take_spans();
                         let p = Node::new(self.ids.node(), NodeKind::Paragraph { spans });
                         self.push_block_out(p);
-                    } else {
-                        self.spans.clear();
                     }
                     let n = Node::new(
                         self.ids.node(),
-                        NodeKind::Image { src, alt, caption, dims: None },
+                        NodeKind::Image {
+                            src,
+                            alt,
+                            caption,
+                            dims: None,
+                        },
                     );
                     self.push_block_out(n);
                 }
@@ -418,7 +493,11 @@ impl<'a> Builder<'a> {
                 if let Some(t) = self.table.take() {
                     let n = Node::new(
                         self.ids.node(),
-                        NodeKind::Table { caption: None, head: t.head, body: t.body },
+                        NodeKind::Table {
+                            caption: None,
+                            head: t.head,
+                            body: t.body,
+                        },
                     );
                     self.push_block(n);
                 }
@@ -448,12 +527,20 @@ impl<'a> Builder<'a> {
                 let spans = self.take_spans();
                 if let Some(t) = &mut self.table {
                     let header = t.in_head;
-                    t.current.cells.push(Cell { spans, colspan: 1, rowspan: 1, header });
+                    t.current.cells.push(Cell {
+                        spans,
+                        colspan: 1,
+                        rowspan: 1,
+                        header,
+                    });
                 }
             }
             TagEnd::FootnoteDefinition => self.flush_paragraph(),
-            TagEnd::HtmlBlock | TagEnd::MetadataBlock(_) | TagEnd::DefinitionList
-            | TagEnd::DefinitionListTitle | TagEnd::DefinitionListDefinition => {}
+            TagEnd::HtmlBlock
+            | TagEnd::MetadataBlock(_)
+            | TagEnd::DefinitionList
+            | TagEnd::DefinitionListTitle
+            | TagEnd::DefinitionListDefinition => {}
         }
     }
 
@@ -505,17 +592,16 @@ impl<'a> Builder<'a> {
 
         let mut doc = Document::empty(SourceKind::Markdown);
         doc.url = base.cloned();
-        doc.title = self
-            .title
-            .as_deref()
-            .map(|t| SafeText::sanitize(t).collapse_whitespace())
-            .unwrap_or_else(SafeText::empty);
+        doc.title = self.title.as_deref().map_or_else(SafeText::empty, |t| {
+            SafeText::sanitize(t).collapse_whitespace()
+        });
         doc.root = root;
         doc.links = LinkIndex::new(self.links);
         doc.capabilities.sanitize = self.sanitize;
         if !self.sanitize.is_clean() {
             let detail = self.sanitize.describe().unwrap_or_default();
-            doc.capabilities.note(sem_core::NoteCode::SanitizerRemoval, detail);
+            doc.capabilities
+                .note(sem_core::NoteCode::SanitizerRemoval, detail);
         }
         doc.capabilities.extraction_confidence = 0.98;
         doc.derive_outline();
@@ -556,7 +642,10 @@ fn strip_tags(html: &str) -> String {
 /// the property §7.3 is meant to demonstrate.
 #[must_use]
 pub fn nest_by_heading(ids: &mut IdGen, blocks: Vec<Node>) -> Vec<Node> {
-    if !blocks.iter().any(|b| matches!(b.kind, NodeKind::Heading { .. })) {
+    if !blocks
+        .iter()
+        .any(|b| matches!(b.kind, NodeKind::Heading { .. }))
+    {
         return blocks;
     }
     let mut stack: Vec<(u8, Option<Box<Node>>, Vec<Node>)> = vec![(0, None, Vec::new())];
@@ -578,8 +667,17 @@ pub fn nest_by_heading(ids: &mut IdGen, blocks: Vec<Node>) -> Vec<Node> {
 }
 
 fn close(ids: &mut IdGen, stack: &mut Vec<(u8, Option<Box<Node>>, Vec<Node>)>) {
-    let Some((level, heading, children)) = stack.pop() else { return };
-    let node = Node::new(ids.node(), NodeKind::Section { level, heading, children });
+    let Some((level, heading, children)) = stack.pop() else {
+        return;
+    };
+    let node = Node::new(
+        ids.node(),
+        NodeKind::Section {
+            level,
+            heading,
+            children,
+        },
+    );
     if let Some(parent) = stack.last_mut() {
         parent.2.push(node);
     }
@@ -592,6 +690,16 @@ fn _turn_marker(_t: &Turn) {}
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn md(src: &str) -> Document {
@@ -637,7 +745,10 @@ mod tests {
         let mut caption = None;
         let mut alt = None;
         doc.root.walk(&mut |n| {
-            if let NodeKind::Image { caption: c, alt: a, .. } = &n.kind {
+            if let NodeKind::Image {
+                caption: c, alt: a, ..
+            } = &n.kind
+            {
                 caption.clone_from(c);
                 alt = Some(a.clone());
             }
@@ -687,7 +798,12 @@ mod tests {
         let doc = md("- one\n- two\n\n3. three\n4. four");
         let mut lists = Vec::new();
         doc.root.walk(&mut |n| {
-            if let NodeKind::List { ordered, start, items } = &n.kind {
+            if let NodeKind::List {
+                ordered,
+                start,
+                items,
+            } = &n.kind
+            {
                 lists.push((*ordered, *start, items.len()));
             }
         });
@@ -724,7 +840,10 @@ mod tests {
         let mut head = 0;
         let mut body = 0;
         doc.root.walk(&mut |n| {
-            if let NodeKind::Table { head: h, body: b, .. } = &n.kind {
+            if let NodeKind::Table {
+                head: h, body: b, ..
+            } = &n.kind
+            {
                 head = h.len();
                 body = b.len();
                 assert!(h[0].cells.iter().all(|c| c.header));

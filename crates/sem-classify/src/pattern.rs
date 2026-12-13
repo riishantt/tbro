@@ -107,7 +107,11 @@ pub fn extract_features(doc: &Document) -> Features {
         NodeKind::Media { .. } => f.media += 1,
         NodeKind::Table { head, body, .. } => {
             f.tables += 1;
-            f.table_cells += head.iter().chain(body.iter()).map(|r| r.cells.len()).sum::<usize>();
+            f.table_cells += head
+                .iter()
+                .chain(body.iter())
+                .map(|r| r.cells.len())
+                .sum::<usize>();
         }
         NodeKind::List { items, .. } => {
             f.lists += 1;
@@ -136,7 +140,11 @@ pub fn extract_features(doc: &Document) -> Features {
     f.has_pagination = doc.links.next_page().is_some() || doc.links.prev_page().is_some();
 
     f.forms = doc.forms.len();
-    f.visible_fields = doc.forms.iter().map(sem_core::Form::visible_field_count).sum();
+    f.visible_fields = doc
+        .forms
+        .iter()
+        .map(sem_core::Form::visible_field_count)
+        .sum();
     for form in &doc.forms {
         match form.intent.value {
             FormIntent::Search => f.has_search_form = true,
@@ -230,7 +238,10 @@ fn max_repetition(root: &Node) -> usize {
         if let NodeKind::List { items, .. } = &n.kind {
             *best = (*best).max(items.len());
         }
-        if let NodeKind::Section { children, heading, .. } = &n.kind {
+        if let NodeKind::Section {
+            children, heading, ..
+        } = &n.kind
+        {
             if let Some(h) = heading {
                 visit(h, best);
             }
@@ -278,10 +289,12 @@ const fn kind_tag(n: &Node) -> &'static str {
 fn count_priced_items(root: &Node) -> usize {
     let mut n = 0;
     root.walk(&mut |node| {
-        if matches!(node.kind, NodeKind::ListItem { .. } | NodeKind::Group { .. }) {
-            if looks_like_price(&node.plain_text()) {
-                n += 1;
-            }
+        if matches!(
+            node.kind,
+            NodeKind::ListItem { .. } | NodeKind::Group { .. }
+        ) && looks_like_price(&node.plain_text())
+        {
+            n += 1;
         }
     });
     n
@@ -291,7 +304,9 @@ fn count_priced_items(root: &Node) -> usize {
 #[must_use]
 pub fn looks_like_price(text: &str) -> bool {
     const SYMBOLS: &[char] = &['$', '€', '£', '¥', '₹', '₽', '₩', '﷼', '₪', '₦', '₨'];
-    const CODES: &[&str] = &["USD", "EUR", "GBP", "JPY", "INR", "CNY", "AUD", "CAD", "BRL"];
+    const CODES: &[&str] = &[
+        "USD", "EUR", "GBP", "JPY", "INR", "CNY", "AUD", "CAD", "BRL",
+    ];
 
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -314,7 +329,10 @@ pub fn looks_like_price(text: &str) -> bool {
     CODES.iter().any(|code| {
         upper.match_indices(code).any(|(i, _)| {
             let before = upper[..i].chars().rev().take(8).any(|c| c.is_ascii_digit());
-            let after = upper[i + code.len()..].chars().take(8).any(|c| c.is_ascii_digit());
+            let after = upper[i + code.len()..]
+                .chars()
+                .take(8)
+                .any(|c| c.is_ascii_digit());
             before || after
         })
     })
@@ -598,7 +616,10 @@ pub fn classify_features(f: &Features) -> (Inference<PagePattern>, ScoreCard) {
 
     // --- pick the winner ---------------------------------------------------
     scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    let (best, best_score) = scores.first().copied().unwrap_or((PagePattern::Unknown, 0.0));
+    let (best, best_score) = scores
+        .first()
+        .copied()
+        .unwrap_or((PagePattern::Unknown, 0.0));
     let runner_up = scores.get(1).map_or(0.0, |(_, s)| *s);
 
     if best_score < 0.3 {
@@ -627,13 +648,26 @@ pub fn classify_features(f: &Features) -> (Inference<PagePattern>, ScoreCard) {
     }
 
     // Confidence rises with both the absolute score and the margin over second place.
-    let confidence = (best_score.min(1.0) * 0.7 + (best_score - runner_up).min(0.4) * 0.75)
-        .clamp(0.3, 0.98);
-    (Inference::with_confidence(best, InferenceSource::Heuristic, confidence), card)
+    let confidence =
+        (best_score.min(1.0) * 0.7 + (best_score - runner_up).min(0.4) * 0.75).clamp(0.3, 0.98);
+    (
+        Inference::with_confidence(best, InferenceSource::Heuristic, confidence),
+        card,
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn features() -> Features {
@@ -882,7 +916,10 @@ mod tests {
 
     #[test]
     fn an_error_page_is_an_error() {
-        let f = Features { is_error: true, ..features() };
+        let f = Features {
+            is_error: true,
+            ..features()
+        };
         let (inf, _) = classify_features(&f);
         assert_eq!(inf.value, PagePattern::Error);
         assert!(inf.confidence > 0.9);
@@ -897,7 +934,12 @@ mod tests {
 
     #[test]
     fn a_page_with_prose_but_no_pattern_falls_back_to_article() {
-        let f = Features { paragraphs: 2, words: 90, prose_chars: 500, ..features() };
+        let f = Features {
+            paragraphs: 2,
+            words: 90,
+            prose_chars: 500,
+            ..features()
+        };
         assert_eq!(pattern(&f), PagePattern::Article);
     }
 
@@ -914,7 +956,10 @@ mod tests {
             ..features()
         };
         assert_eq!(pattern(&cjk), PagePattern::Article);
-        assert!(cjk.text_mass() > cjk.raw_chars(), "CJK mass must exceed its character count");
+        assert!(
+            cjk.text_mass() > cjk.raw_chars(),
+            "CJK mass must exceed its character count"
+        );
     }
 
     #[test]
@@ -957,7 +1002,12 @@ mod tests {
             prose_chars: 9_000,
             ..features()
         };
-        let murky = Features { paragraphs: 3, words: 200, prose_chars: 900, ..features() };
+        let murky = Features {
+            paragraphs: 3,
+            words: 200,
+            prose_chars: 900,
+            ..features()
+        };
         assert!(classify_features(&clear).0.confidence > classify_features(&murky).0.confidence);
     }
 
@@ -976,7 +1026,16 @@ mod tests {
 
     #[test]
     fn price_detection_covers_the_symbols_that_matter() {
-        for s in ["$19.99", "€24,50", "£9", "¥1980", "₹1,299", "Price: $5", "24.99 EUR", "USD 100"] {
+        for s in [
+            "$19.99",
+            "€24,50",
+            "£9",
+            "¥1980",
+            "₹1,299",
+            "Price: $5",
+            "24.99 EUR",
+            "USD 100",
+        ] {
             assert!(looks_like_price(s), "{s:?} should read as a price");
         }
         for s in ["no price here", "chapter 5", "$", "100"] {
@@ -986,8 +1045,12 @@ mod tests {
 
     #[test]
     fn link_density_is_computed_correctly() {
-        let f = Features { prose_chars: 750, link_chars: 250, ..features() };
+        let f = Features {
+            prose_chars: 750,
+            link_chars: 250,
+            ..features()
+        };
         assert!((f.link_density() - 0.25).abs() < 1e-6);
-        assert_eq!(features().link_density(), 0.0);
+        assert!(features().link_density().abs() < f32::EPSILON);
     }
 }

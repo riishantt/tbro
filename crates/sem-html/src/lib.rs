@@ -5,7 +5,7 @@
 //! The pipeline, in order (§7.1):
 //!
 //! 1. Parse tolerantly into an arena DOM ([`dom`]). Malformed markup is the norm.
-//! 2. Harvest metadata ([`meta`]) — ARIA, microdata, JSON-LD, OpenGraph, feed discovery.
+//! 2. Harvest metadata ([`meta`]) — ARIA, microdata, JSON-LD, `OpenGraph`, feed discovery.
 //! 3. Remove boilerplate ([`readability`]), recording every removal with its reason.
 //! 4. Extract links with roles ([`links`]) and forms with inferred labels ([`forms`]).
 //! 5. Walk the DOM into a reading-order tree ([`extract`]).
@@ -29,6 +29,15 @@
     clippy::cast_sign_loss,
     clippy::too_many_lines
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // element dispatch: shared handling is not shared meaning
+    clippy::match_same_arms,
+    // keyword tables live beside the function that owns them
+    clippy::items_after_statements,
+    // `JsHints` is a set of independent signals
+    clippy::struct_excessive_bools,
+)]
 
 pub mod dom;
 pub mod extract;
@@ -39,9 +48,7 @@ pub mod meta;
 pub mod readability;
 
 use sem_config::Limits;
-use sem_core::{
-    Document, IdGen, LinkIndex, NoteCode, PageStatus, SourceKind,
-};
+use sem_core::{Document, IdGen, LinkIndex, NoteCode, PageStatus, SourceKind};
 use url::Url;
 
 /// Knobs the adapter needs from configuration.
@@ -63,6 +70,145 @@ impl Default for HtmlOptions {
     }
 }
 
+/// Element-hiding rules to apply to this page, on top of the built-in heuristics.
+///
+/// A borrowed struct rather than fields on [`HtmlOptions`] because the rules are owned
+/// elsewhere — the ad blocker holds the cosmetic ones, the profile database holds the
+/// user's — and neither should be cloned per page. Default is "no rules", which is what
+/// every caller that does not care about hiding gets.
+#[derive(Default, Clone, Copy)]
+pub struct HidingRules<'a> {
+    /// Selectors from the ad-blocking filter lists, already scoped to this page's host.
+    pub cosmetic: Option<&'a sem_core::SelectorIndex>,
+    /// The user's zap rules for this host.
+    pub user: Option<&'a sem_core::SelectorIndex>,
+}
+
+/// Every distinct `class` token and `id` value in the source, for the ad blocker.
+///
+/// Generic element-hiding rules are keyed by class and id, and the blocker will only
+/// name the ones a page could actually need — so it has to be told what the page
+/// contains before it can answer. This is a flat scan of the source text rather than a
+/// DOM walk: the answer is needed *before* the parse that applies the rules, and parsing
+/// twice to learn what to hide would double the cost of every page load.
+///
+/// A scan is allowed to over-report. A class that appears only in a comment or a string
+/// costs one selector that matches nothing; the parse is the thing that decides what is
+/// really there.
+#[must_use]
+pub fn scan_class_and_id_attributes(html: &str) -> (Vec<String>, Vec<String>) {
+    use std::collections::BTreeSet;
+
+    // A page with tens of thousands of distinct class names is fighting us, not using
+    // us; past this the extra names cannot change what is hidden in any useful way.
+    const MAX_TOKENS: usize = 20_000;
+
+    let mut classes: BTreeSet<String> = BTreeSet::new();
+    let mut ids: BTreeSet<String> = BTreeSet::new();
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        // Find the next `class=` or `id=`, requiring a boundary before it so `data-id=`
+        // and `superclass=` do not count.
+        let Some(found) = next_attribute(html, i) else {
+            break;
+        };
+        let (kind, value, end) = found;
+        i = end;
+        match kind {
+            AttrKind::Class => {
+                for t in value.split_whitespace() {
+                    if classes.len() < MAX_TOKENS {
+                        classes.insert(t.to_string());
+                    }
+                }
+            }
+            AttrKind::Id => {
+                let t = value.trim();
+                if !t.is_empty() && ids.len() < MAX_TOKENS {
+                    ids.insert(t.to_string());
+                }
+            }
+        }
+        if classes.len() >= MAX_TOKENS && ids.len() >= MAX_TOKENS {
+            break;
+        }
+    }
+
+    (classes.into_iter().collect(), ids.into_iter().collect())
+}
+
+enum AttrKind {
+    Class,
+    Id,
+}
+
+/// The next `class="…"` or `id="…"` at or after `from`, and where it ends.
+fn next_attribute(html: &str, from: usize) -> Option<(AttrKind, &str, usize)> {
+    let bytes = html.as_bytes();
+    let mut i = from;
+    while i < bytes.len() {
+        // Stepping a byte at a time lands inside multi-byte characters; those bytes are
+        // never the start of an attribute name, so skip them rather than stopping — an
+        // early return here would silently drop every class after the page's first
+        // non-ASCII character.
+        let Some(rest) = html.get(i..) else {
+            i += 1;
+            continue;
+        };
+        let lower_start = bytes[i].to_ascii_lowercase();
+        let kind = if lower_start == b'c'
+            && rest
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("class"))
+        {
+            AttrKind::Class
+        } else if lower_start == b'i' && rest.get(..2).is_some_and(|s| s.eq_ignore_ascii_case("id"))
+        {
+            AttrKind::Id
+        } else {
+            i += 1;
+            continue;
+        };
+        let name_len = match kind {
+            AttrKind::Class => 5,
+            AttrKind::Id => 2,
+        };
+        // Must be preceded by whitespace — inside a tag, an attribute always is — and
+        // followed by `=`, allowing spaces around it.
+        let preceded_ok = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        let after = &rest[name_len..];
+        let after_trimmed = after.trim_start();
+        if !preceded_ok || !after_trimmed.starts_with('=') {
+            i += 1;
+            continue;
+        }
+        let value_part = after_trimmed[1..].trim_start();
+        let value_offset = html.len() - value_part.len();
+        let (value, consumed) = match value_part.as_bytes().first() {
+            Some(q @ (b'"' | b'\'')) => {
+                let quote = *q as char;
+                match value_part[1..].find(quote) {
+                    Some(end) => (&value_part[1..=end], end + 2),
+                    // An unterminated quote is malformed markup; stop rather than
+                    // swallowing the rest of the document as one attribute value.
+                    None => return None,
+                }
+            }
+            Some(_) => {
+                let end = value_part
+                    .find(|c: char| c.is_whitespace() || c == '>')
+                    .unwrap_or(value_part.len());
+                (&value_part[..end], end)
+            }
+            None => return None,
+        };
+        return Some((kind, value, value_offset + consumed));
+    }
+    None
+}
+
 /// Parse HTML into a semantic document.
 ///
 /// Infallible by design: every failure mode here — malformed markup, a hit resource
@@ -70,11 +216,29 @@ impl Default for HtmlOptions {
 /// caller has to turn into a page anyway.
 #[must_use]
 pub fn parse_html(html: &str, url: Option<&Url>, opts: &HtmlOptions) -> Document {
+    parse_html_with_rules(html, url, opts, HidingRules::default())
+}
+
+/// Parse HTML, hiding everything `rules` selects.
+#[must_use]
+pub fn parse_html_with_rules(
+    html: &str,
+    url: Option<&Url>,
+    opts: &HtmlOptions,
+    rules: HidingRules<'_>,
+) -> Document {
     let dom = dom::parse(html, opts.limits.max_dom_nodes, opts.limits.max_dom_depth);
     let meta = meta::harvest(&dom, url);
     let base = meta.base.clone().or_else(|| url.cloned());
 
-    let boilerplate = readability::analyze(&dom, opts.boilerplate_removal);
+    let boilerplate = readability::analyze_with(
+        &dom,
+        opts.boilerplate_removal,
+        readability::HideRules {
+            cosmetic: rules.cosmetic,
+            user: rules.user,
+        },
+    );
     let mut ids = IdGen::new();
 
     let links = links::extract_links(
@@ -84,6 +248,7 @@ pub fn parse_html(html: &str, url: Option<&Url>, opts: &HtmlOptions) -> Document
         &mut ids,
         opts.limits.max_links,
         opts.homograph_warnings,
+        &boilerplate,
     );
     let mut forms = forms::extract_forms(&dom, base.as_ref(), &mut ids, opts.limits.max_forms);
     forms::disambiguate(&mut forms);
@@ -118,8 +283,7 @@ pub fn parse_html(html: &str, url: Option<&Url>, opts: &HtmlOptions) -> Document
     doc.title = meta
         .title
         .as_deref()
-        .map(meta::safe)
-        .unwrap_or_else(|| first_heading_text(&doc.root));
+        .map_or_else(|| first_heading_text(&doc.root), meta::safe);
 
     boilerplate.write_report(&dom, &mut doc.filter);
 
@@ -135,7 +299,8 @@ pub fn parse_html(html: &str, url: Option<&Url>, opts: &HtmlOptions) -> Document
 
     if meta.js_hints.requires_js(body_len) {
         doc.capabilities.js_required = true;
-        doc.capabilities.note(NoteCode::JsDetected, meta.js_hints.explain(body_len));
+        doc.capabilities
+            .note(NoteCode::JsDetected, meta.js_hints.explain(body_len));
     }
     if meta.js_hints.infinite_scroll {
         doc.capabilities.content_truncated = true;
@@ -187,7 +352,10 @@ pub fn parse_html(html: &str, url: Option<&Url>, opts: &HtmlOptions) -> Document
                 if refresh.is_immediate() {
                     format!("This page redirects to {target}.")
                 } else {
-                    format!("This page redirects to {target} after {}s.", refresh.seconds)
+                    format!(
+                        "This page redirects to {target} after {}s.",
+                        refresh.seconds
+                    )
                 },
             );
         }
@@ -223,7 +391,9 @@ fn first_heading_text(root: &sem_core::Node) -> sem_core::SafeText {
             }
         }
     });
-    found.as_deref().map_or_else(sem_core::SafeText::empty, meta::safe)
+    found
+        .as_deref()
+        .map_or_else(sem_core::SafeText::empty, meta::safe)
 }
 
 /// How much of the page we believe we represented.
@@ -260,11 +430,29 @@ fn extraction_confidence(doc: &Document, body_len: usize, declared_root: bool) -
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
+    #![allow(
+    // the section-nesting stack is a local tuple, not an API
+    clippy::type_complexity,
+)]
     use super::*;
     use sem_core::{NodeKind, Span};
 
     fn parse(html: &str) -> Document {
-        parse_html(html, Url::parse("https://example.test/page").ok().as_ref(), &HtmlOptions::default())
+        parse_html(
+            html,
+            Url::parse("https://example.test/page").ok().as_ref(),
+            &HtmlOptions::default(),
+        )
     }
 
     /// Block kinds in reading order, as short labels.
@@ -321,7 +509,10 @@ mod tests {
         );
         let mut caption = None;
         doc.root.walk(&mut |n| {
-            if let NodeKind::Image { caption: c, alt, .. } = &n.kind {
+            if let NodeKind::Image {
+                caption: c, alt, ..
+            } = &n.kind
+            {
                 caption = c.clone();
                 assert_eq!(alt.as_str(), "Chart");
             }
@@ -369,13 +560,22 @@ mod tests {
                </main>"#,
         );
         let s = shape(&doc);
-        assert!(s.contains(&"list") && s.contains(&"table") && s.contains(&"code") && s.contains(&"quote"));
+        assert!(
+            s.contains(&"list")
+                && s.contains(&"table")
+                && s.contains(&"code")
+                && s.contains(&"quote")
+        );
 
         let mut ol_start = 0;
         let mut lang = None;
         let mut head_cells = 0;
         doc.root.walk(&mut |n| match &n.kind {
-            NodeKind::List { ordered: true, start, .. } => ol_start = *start,
+            NodeKind::List {
+                ordered: true,
+                start,
+                ..
+            } => ol_start = *start,
             NodeKind::Code { lang: l, .. } => lang.clone_from(l),
             NodeKind::Table { head, .. } => head_cells = head.iter().map(|r| r.cells.len()).sum(),
             _ => {}
@@ -422,7 +622,13 @@ mod tests {
         );
         let mut found = false;
         doc.root.walk(&mut |n| {
-            if let NodeKind::Media { kind, title, duration, .. } = &n.kind {
+            if let NodeKind::Media {
+                kind,
+                title,
+                duration,
+                ..
+            } = &n.kind
+            {
                 assert_eq!(*kind, sem_core::MediaKind::Video);
                 assert_eq!(title.as_str(), "A talk");
                 assert_eq!(*duration, Some(724));
@@ -499,7 +705,10 @@ mod tests {
             r#"<head><link rel="alternate" type="application/rss+xml" href="/feed.xml"></head>
                <body><main><p>Post body.</p></main></body>"#,
         );
-        assert_eq!(doc.feed_url.as_ref().map(Url::as_str), Some("https://example.test/feed.xml"));
+        assert_eq!(
+            doc.feed_url.as_ref().map(Url::as_str),
+            Some("https://example.test/feed.xml")
+        );
         assert!(doc.capabilities.has(NoteCode::FeedAvailable));
     }
 
@@ -518,7 +727,10 @@ mod tests {
         doc.root.walk(&mut |n| {
             if let NodeKind::Conversation { turns: t } = &n.kind {
                 turns = t.len();
-                speakers = t.iter().filter_map(|x| x.speaker.as_ref().map(ToString::to_string)).collect();
+                speakers = t
+                    .iter()
+                    .filter_map(|x| x.speaker.as_ref().map(ToString::to_string))
+                    .collect();
             }
         });
         assert_eq!(turns, 3);
@@ -540,13 +752,20 @@ mod tests {
         opts.limits.max_dom_nodes = 5_000;
         let doc = parse_html(&html, None, &opts);
         assert!(doc.capabilities.content_truncated);
-        assert!(doc.capabilities.has(NoteCode::DomLimitHit) || doc.capabilities.has(NoteCode::ResponseTruncated));
+        assert!(
+            doc.capabilities.has(NoteCode::DomLimitHit)
+                || doc.capabilities.has(NoteCode::ResponseTruncated)
+        );
         assert!(doc.node_count() <= 6_000);
     }
 
     #[test]
     fn four_thousand_deep_nesting_does_not_overflow() {
-        let html = format!("<body>{}deep{}</body>", "<div>".repeat(4_000), "</div>".repeat(4_000));
+        let html = format!(
+            "<body>{}deep{}</body>",
+            "<div>".repeat(4_000),
+            "</div>".repeat(4_000)
+        );
         let doc = parse_html(&html, None, &HtmlOptions::default());
         assert!(doc.capabilities.content_truncated);
     }
@@ -576,7 +795,10 @@ mod tests {
         );
         assert_eq!(doc.lang.as_deref(), Some("zh"));
         assert!(doc.plain_text().contains("管理内存"));
-        assert!(doc.word_count() > 3, "CJK word count must not collapse to 1");
+        assert!(
+            doc.word_count() > 3,
+            "CJK word count must not collapse to 1"
+        );
     }
 
     #[test]
@@ -611,17 +833,166 @@ mod tests {
             "<p>A substantial paragraph of real prose.</p>".repeat(40)
         ));
         let bad = parse_html("<div></div>", None, &HtmlOptions::default());
-        assert!(good.capabilities.extraction_confidence > 0.8, "{}", good.capabilities.extraction_confidence);
+        assert!(
+            good.capabilities.extraction_confidence > 0.8,
+            "{}",
+            good.capabilities.extraction_confidence
+        );
         assert!(bad.capabilities.extraction_confidence < 0.4);
     }
 
     #[test]
     fn disabling_boilerplate_removal_keeps_everything() {
         let html = "<body><div class='ad-slot'>Buy now</div><main><p>Content.</p></main></body>";
-        let opts = HtmlOptions { boilerplate_removal: false, ..HtmlOptions::default() };
+        let opts = HtmlOptions {
+            boilerplate_removal: false,
+            ..HtmlOptions::default()
+        };
         let doc = parse_html(html, None, &opts);
         assert!(doc.plain_text().contains("Buy now"));
         assert_eq!(doc.filter.total_removals(), 0);
+    }
+
+    /// The zapper's whole promise: the block is gone, and it says who removed it.
+    #[test]
+    fn the_attribute_scan_finds_what_the_ad_blocker_needs_to_be_asked_about() {
+        let (classes, ids) = scan_class_and_id_attributes(
+            "<div class='ad-banner promo' id=\"leaderboard\">x</div>\
+             <p class=lead data-id='not-an-id'>y</p><span id=bare>z</span>",
+        );
+        assert_eq!(classes, vec!["ad-banner", "lead", "promo"]);
+        assert_eq!(ids, vec!["bare", "leaderboard"]);
+    }
+
+    #[test]
+    fn the_attribute_scan_survives_malformed_markup() {
+        // Each of these used to be an infinite loop, a panic, or the rest of the
+        // document swallowed as one attribute value.
+        for html in [
+            "",
+            "class=",
+            "<div class=\"unterminated>text",
+            "<div class>x</div>",
+            "<div superclass='no' data-class='no'>x</div>",
+            "id=",
+            "<a id='ünïcode-ø'>x</a>",
+        ] {
+            let _ = scan_class_and_id_attributes(html);
+        }
+        let (classes, _) = scan_class_and_id_attributes("<div superclass='no'>x</div>");
+        assert!(classes.is_empty(), "{classes:?}");
+        let (_, ids) = scan_class_and_id_attributes("<a id='ünïcode-ø'>x</a>");
+        assert_eq!(ids, vec!["ünïcode-ø"]);
+        // Scanning must not stop at the page's first multi-byte character.
+        let (classes, _) =
+            scan_class_and_id_attributes("<p>Ünïcödé — прose</p><div class='ad-banner'>x</div>");
+        assert_eq!(classes, vec!["ad-banner"]);
+    }
+
+    #[test]
+    fn a_user_rule_hides_the_element_it_selects() {
+        let html = "<body><main><p>Keep this.</p>\
+                    <div class='newsletter box'><p>Sign up!</p></div></main></body>";
+        let user = sem_core::SelectorIndex::from_text([".newsletter"]);
+        let doc = parse_html_with_rules(
+            html,
+            None,
+            &HtmlOptions::default(),
+            HidingRules {
+                user: Some(&user),
+                ..HidingRules::default()
+            },
+        );
+        assert!(doc.plain_text().contains("Keep this."));
+        assert!(!doc.plain_text().contains("Sign up!"));
+        assert!(doc
+            .filter
+            .removals
+            .iter()
+            .any(|r| r.reason == sem_core::RemovalReason::UserHidden));
+    }
+
+    /// Turning the heuristics off is not a request to un-zap what the user zapped.
+    #[test]
+    fn a_user_rule_applies_even_with_boilerplate_removal_off() {
+        let html = "<body><main><p>Keep this.</p><div id='promo'>Buy!</div></main></body>";
+        let user = sem_core::SelectorIndex::from_text(["#promo"]);
+        let opts = HtmlOptions {
+            boilerplate_removal: false,
+            ..HtmlOptions::default()
+        };
+        let doc = parse_html_with_rules(
+            html,
+            None,
+            &opts,
+            HidingRules {
+                user: Some(&user),
+                ..HidingRules::default()
+            },
+        );
+        assert!(doc.plain_text().contains("Keep this."));
+        assert!(!doc.plain_text().contains("Buy!"));
+    }
+
+    #[test]
+    fn a_cosmetic_rule_hides_an_ad_the_heuristics_would_have_missed() {
+        // `banner-top` is not in any of the token lists: only a filter list knows it.
+        let html = "<body><main><div class='banner-top'><a href='/x'>Sponsored offer</a></div>\
+                    <p>The article.</p></main></body>";
+        let plain = parse_html(html, None, &HtmlOptions::default());
+        assert!(plain.plain_text().contains("Sponsored offer"));
+
+        let cosmetic = sem_core::SelectorIndex::from_text([".banner-top"]);
+        let doc = parse_html_with_rules(
+            html,
+            None,
+            &HtmlOptions::default(),
+            HidingRules {
+                cosmetic: Some(&cosmetic),
+                ..HidingRules::default()
+            },
+        );
+        assert!(!doc.plain_text().contains("Sponsored offer"));
+        assert!(doc.plain_text().contains("The article."));
+        // And its link does not survive in the links panel either.
+        assert!(doc.links.all().iter().all(|l| l.url.path() != "/x"));
+    }
+
+    #[test]
+    fn hiding_never_empties_the_page() {
+        // A rule broad enough to select the document body is refused rather than
+        // obeyed: a blank page with no explanation is the one outcome §17 forbids.
+        let user = sem_core::SelectorIndex::from_text(["body"]);
+        let doc = parse_html_with_rules(
+            "<body><main><p>Still here.</p></main></body>",
+            None,
+            &HtmlOptions::default(),
+            HidingRules {
+                user: Some(&user),
+                ..HidingRules::default()
+            },
+        );
+        assert!(doc.plain_text().contains("Still here."));
+    }
+
+    #[test]
+    fn every_block_carries_the_path_the_zapper_needs() {
+        let doc = parse("<main><div class='promo'><p id='hi'>Text here.</p></div></main>");
+        let mut paths = Vec::new();
+        doc.root.walk(&mut |n| {
+            if let Some(p) = n.meta.as_ref().and_then(|m| m.zap_path.as_deref()) {
+                paths.push(p.to_string());
+            }
+        });
+        assert!(
+            paths
+                .iter()
+                .any(|p| p.contains("div.promo") && p.ends_with("p#hi")),
+            "{paths:?}"
+        );
+        // And the path yields a rule that selects it again.
+        let path = paths.iter().find(|p| p.ends_with("p#hi")).unwrap();
+        assert_eq!(sem_core::zap::rule_for_path(path).as_deref(), Some("#hi"));
     }
 
     #[test]
@@ -641,7 +1012,11 @@ mod tests {
         );
         let mut inline = false;
         doc.root.walk(&mut |n| {
-            if let NodeKind::Image { src: sem_core::ResourceRef::Inline { bytes, mime }, .. } = &n.kind {
+            if let NodeKind::Image {
+                src: sem_core::ResourceRef::Inline { bytes, mime },
+                ..
+            } = &n.kind
+            {
                 assert_eq!(mime, "image/gif");
                 assert!(!bytes.is_empty());
                 inline = true;
@@ -653,8 +1028,302 @@ mod tests {
     #[test]
     fn noscript_content_is_treated_as_content() {
         // This browser runs no scripts, so noscript is what the author meant for us.
-        let doc = parse("<body><main><noscript><p>Static fallback text.</p></noscript></main></body>");
+        let doc =
+            parse("<body><main><noscript><p>Static fallback text.</p></noscript></main></body>");
         assert!(doc.plain_text().contains("Static fallback"));
+    }
+
+    /// Pull a document's first table, or fail loudly.
+    fn table_of(doc: &Document) -> (Vec<sem_core::Row>, Vec<sem_core::Row>) {
+        let mut found = None;
+        doc.root.walk(&mut |n| {
+            if found.is_none() {
+                if let NodeKind::Table { head, body, .. } = &n.kind {
+                    found = Some((head.clone(), body.clone()));
+                }
+            }
+        });
+        found.unwrap_or_else(|| panic!("no table in {:?}", doc.plain_text()))
+    }
+
+    #[test]
+    fn a_cms_table_whose_cells_wrap_text_in_p_is_still_a_table() {
+        // Astro, Ghost, and WordPress all emit `<td><p>value</p></td>`. Treating one `<p>`
+        // as scaffolding classified a real data table as page layout and flattened it into
+        // a column of stray words — which is what a Cloudflare benchmark table did.
+        let doc = parse(
+            r"<body><main>
+               <p>Some prose so the page is not just a table.</p>
+               <table><tbody>
+                 <tr><td><p>Metric</p></td><td><p>Before</p></td><td><p>After</p></td></tr>
+                 <tr><td><p>Footprint</p></td><td><p>953 bytes</p></td><td><p>420 bytes</p></td></tr>
+                 <tr><td><p>Latency</p></td><td><p>828 ns</p></td><td><p>670 ns</p></td></tr>
+               </tbody></table>
+               </main></body>",
+        );
+        let (_, body) = table_of(&doc);
+        assert_eq!(body.len(), 3, "every row survives");
+        assert_eq!(body[1].cells.len(), 3, "every cell survives");
+        assert_eq!(
+            sem_core::spans_text(&body[1].cells[1].spans).trim(),
+            "953 bytes"
+        );
+    }
+
+    #[test]
+    fn a_table_used_for_page_layout_is_still_flattened() {
+        // The other half of the rule. A cell holding a form, a list, or several
+        // paragraphs is a column of the page, and rendering it as a grid produces one
+        // enormous unreadable cell.
+        for markup in [
+            // A form in a cell.
+            r#"<table><tr><td><form><input name="q"></form></td><td><p>Side</p></td></tr><tr><td><p>A</p></td><td><p>B</p></td></tr></table>"#,
+            // A navigation list in a cell.
+            r"<table><tr><td><ul><li>One</li><li>Two</li></ul></td><td><p>Side</p></td></tr><tr><td><p>A</p></td><td><p>B</p></td></tr></table>",
+            // Two paragraphs of prose in a cell.
+            r"<table><tr><td><p>First para.</p><p>Second para.</p></td><td><p>Side</p></td></tr><tr><td><p>A</p></td><td><p>B</p></td></tr></table>",
+            // A heading in a cell.
+            r"<table><tr><td><h2>Section</h2></td><td><p>Side</p></td></tr><tr><td><p>A</p></td><td><p>B</p></td></tr></table>",
+        ] {
+            let doc = parse(&format!("<body><main>{markup}</main></body>"));
+            let mut has_table = false;
+            doc.root.walk(&mut |n| {
+                if matches!(n.kind, NodeKind::Table { .. }) {
+                    has_table = true;
+                }
+            });
+            assert!(!has_table, "layout table rendered as a grid: {markup}");
+        }
+    }
+
+    #[test]
+    fn a_table_with_real_headers_is_never_second_guessed() {
+        // `<th>` is the author saying so outright; no heuristic gets a vote.
+        let doc = parse(
+            r"<body><main><table>
+               <tr><th>Name</th><th>Value</th></tr>
+               <tr><td><div><p>Deeply</p></div></td><td><p>1</p></td></tr>
+               </table></main></body>",
+        );
+        let (head, body) = table_of(&doc);
+        assert_eq!(head.len() + body.len(), 2);
+    }
+
+    #[test]
+    fn a_cell_holding_a_screenful_is_layout_not_a_value() {
+        let long = "This cell holds an entire column of the page rather than a value. ".repeat(12);
+        let doc = parse(&format!(
+            "<body><main><table><tr><td><p>{long}</p></td><td><p>Side</p></td></tr>\
+             <tr><td><p>A</p></td><td><p>B</p></td></tr></table></main></body>"
+        ));
+        let mut has_table = false;
+        doc.root.walk(&mut |n| {
+            if matches!(n.kind, NodeKind::Table { .. }) {
+                has_table = true;
+            }
+        });
+        assert!(!has_table, "a cell of that size is a region of page");
+    }
+
+    #[test]
+    fn a_blur_up_placeholder_does_not_become_a_blank_rectangle() {
+        // Astro, Next, and Gatsby all ship the same trick: an 8x8 bitmap carrying the
+        // *full* width and height of the picture it stands in for, blurred and scaled up
+        // by CSS until the real file arrives. With no CSS and no JS there is no "until",
+        // and the declared size means it reserves a full-size blank rectangle above the
+        // real image. The author already said not to render it: `aria-hidden`.
+        let doc = parse(
+            r#"<body><main><article>
+            <p>Prose long enough that this reads as an article body and not as a stub.</p>
+            <figure class="image"><div class="frame">
+              <img class="placeholder" src="data:image/bmp;base64,Qk32BAAAAAAAADYAAAA="
+                   alt="" width="715" height="308" aria-hidden="true">
+              <img src="https://e.test/real.png" alt="A diagram" width="715" height="308">
+            </div><figcaption>The caption</figcaption></figure>
+            <p>More prose, so the article does not collapse to a single element.</p>
+            </article></main></body>"#,
+        );
+        let mut images = Vec::new();
+        doc.root.walk(&mut |n| {
+            if let NodeKind::Image { src, alt, .. } = &n.kind {
+                images.push((src.describe(), alt.to_string()));
+            }
+        });
+        assert_eq!(images.len(), 1, "one picture, one image node: {images:?}");
+        assert_eq!(images[0].1, "A diagram");
+    }
+
+    #[test]
+    fn a_figures_image_is_never_emitted_twice() {
+        // `figure_node` reaches for the image by tag and then walks the figure's other
+        // children. When the image sits inside a wrapper — which is the common case —
+        // that walk used to reach it a second time.
+        let doc = parse(
+            r#"<body><main><article>
+            <p>Prose long enough that this reads as an article body and not as a stub.</p>
+            <figure><div class="frame"><img src="https://e.test/a.png" alt="Only once"></div></figure>
+            <p>More prose, so the article does not collapse to a single element.</p>
+            </article></main></body>"#,
+        );
+        let mut count = 0;
+        doc.root.walk(&mut |n| {
+            if matches!(n.kind, NodeKind::Image { .. }) {
+                count += 1;
+            }
+        });
+        assert_eq!(count, 1, "the figure's image appeared {count} times");
+    }
+
+    #[test]
+    fn a_table_whose_rows_disagree_on_their_shape_is_layout() {
+        // Hacker News: a rank/vote/title row, then a two-cell row of detail beneath it,
+        // then an empty spacer row. Nothing lines up into columns, because none of it was
+        // ever meant to — and rendering it as a grid puts the points in one column and a
+        // truncated headline in the next.
+        let doc = parse(
+            r#"<body><main><table>
+               <tr class="athing"><td><span class="rank">1.</span></td><td><a href="v">^</a></td>
+                 <td><a href="https://e.test/a">First story</a></td></tr>
+               <tr><td colspan="2"></td><td>281 points by someone</td></tr>
+               <tr class="spacer"></tr>
+               <tr class="athing"><td><span class="rank">2.</span></td><td><a href="v">^</a></td>
+                 <td><a href="https://e.test/b">Second story</a></td></tr>
+               <tr><td colspan="2"></td><td>265 points by another</td></tr>
+               </table></main></body>"#,
+        );
+        let mut has_table = false;
+        doc.root.walk(&mut |n| {
+            if matches!(n.kind, NodeKind::Table { .. }) {
+                has_table = true;
+            }
+        });
+        assert!(!has_table, "rows of three shapes are not a grid");
+        let text = doc.plain_text();
+        assert!(text.contains("First story"), "got {text:?}");
+        assert!(text.contains("281 points"), "got {text:?}");
+    }
+
+    #[test]
+    fn a_headerless_grid_whose_rows_do_agree_survives() {
+        // The other side of the rule. Uniform rows with no `<th>` are still a table, and
+        // one full-width section-header row inside the body does not cost it its grid.
+        let doc = parse(
+            r"<body><main><table>
+               <tr><td>Alpha</td><td>1</td><td>x</td></tr>
+               <tr><td colspan=3>Group</td></tr>
+               <tr><td>Beta</td><td>2</td><td>y</td></tr>
+               <tr><td>Gamma</td><td>3</td><td>z</td></tr>
+               <tr><td>Delta</td><td>4</td><td>w</td></tr>
+               </table></main></body>",
+        );
+        let (_, body) = table_of(&doc);
+        assert!(body.len() >= 4, "a uniform grid must survive: {body:?}");
+    }
+
+    #[test]
+    fn a_single_headerless_row_is_a_masthead_not_a_table() {
+        // A site's top bar: logo, navigation, sign-in. One row, no headers, nothing
+        // naming the columns — there is no table here, only three boxes in a line.
+        let doc = parse(
+            r#"<body><main><table><tr>
+               <td><a href="/">Logo</a></td>
+               <td><a href="/new">new</a></td>
+               <td><a href="/login">login</a></td>
+               </tr></table></main></body>"#,
+        );
+        let mut has_table = false;
+        doc.root.walk(&mut |n| {
+            if matches!(n.kind, NodeKind::Table { .. }) {
+                has_table = true;
+            }
+        });
+        assert!(!has_table, "one headerless row is not a grid");
+    }
+
+    #[test]
+    fn two_adjacent_links_do_not_fuse_into_one_word() {
+        // `<b><a>Hacker News</a></b><a>new</a>` has no whitespace between the anchors;
+        // the source separates them with a margin, which is CSS. Two destinations are two
+        // things to choose between and must not read as `Hacker Newsnew`.
+        let doc = parse(
+            r#"<body><main><p><b><a href="/news">Hacker News</a></b><a href="/newest">new</a></p></main></body>"#,
+        );
+        let text = doc.plain_text();
+        assert!(text.contains("Hacker News new"), "got {text:?}");
+    }
+
+    #[test]
+    fn prose_running_into_a_link_is_left_alone() {
+        // The rule needs a link on *both* sides, or every sentence gains stray spaces.
+        let doc = parse(r#"<body><main><p>See<a href="/x">this</a> for more.</p></main></body>"#);
+        let text = doc.plain_text();
+        assert!(text.contains("Seethis"), "got {text:?}");
+    }
+
+    #[test]
+    fn adjacent_cells_of_a_flattened_layout_table_stay_separate_words() {
+        // `<td>submit</td><td>login</td>` are two boxes on screen and never one word.
+        let doc = parse(
+            r"<body><main><table><tr>
+               <td><span>submit</span></td><td><span>login</span></td>
+               </tr></table></main></body>",
+        );
+        let text = doc.plain_text();
+        assert!(!text.contains("submitlogin"), "got {text:?}");
+    }
+
+    #[test]
+    fn a_list_rank_is_separated_from_the_title_beside_it() {
+        // Hacker News writes `<span class="rank">1.</span><span><a>Title</a></span>` and
+        // spaces them with CSS padding. With no CSS the literal reading is `1.Nvidia`.
+        let doc = parse(
+            r#"<body><main><p><span class="rank">1.</span><span class="titleline"><a href="https://e.test/">Nvidia buys a company</a></span></p></main></body>"#,
+        );
+        let text = doc.plain_text();
+        assert!(text.contains("1. Nvidia"), "got {text:?}");
+    }
+
+    #[test]
+    fn a_rank_is_separated_from_a_title_that_starts_with_a_number() {
+        // "1." + "507 Mechanical Movements" read as "1.507", a decimal. The rank opens
+        // its row and the price does not, which is what tells the two cases apart.
+        let doc = parse(
+            r#"<body><main><p><span class="rank">1.</span><span class="titleline"><a href="https://e.test/">507 Mechanical Movements</a></span></p></main></body>"#,
+        );
+        assert!(
+            doc.plain_text().contains("1. 507"),
+            "got {:?}",
+            doc.plain_text()
+        );
+    }
+
+    #[test]
+    fn the_rank_rule_does_not_break_prices_or_abbreviations() {
+        // The false positives to avoid. Each of these is two inline elements with no
+        // whitespace between them, and none of them wants a space inserted.
+        for (markup, unwanted) in [
+            // A price split across elements.
+            (
+                r"<body><main><p>Costs <span>12.</span><span>99 dollars in total here now</span></p></main></body>",
+                "12. 99",
+            ),
+            // A word split by emphasis.
+            (
+                r"<body><main><p>The language is <b>Rust</b><i>ic</i> in places, and that is a long sentence.</p></main></body>",
+                "Rust ic",
+            ),
+            // An initialism.
+            (
+                r"<body><main><p>Consider <span>e.g.</span><span>this case</span> when reading a long paragraph of prose.</p></main></body>",
+                "e.g. this",
+            ),
+        ] {
+            let text = parse(markup).plain_text();
+            assert!(
+                !text.contains(unwanted),
+                "inserted a space that changes the text: {text:?}"
+            );
+        }
     }
 
     #[test]

@@ -28,6 +28,13 @@
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // lookup tables: two arms sharing a value is coincidence, not shared meaning
+    clippy::match_same_arms,
+    // `Style` and `CapabilityReport` are flag records; a bitfield would be unreadable
+    clippy::struct_excessive_bools,
+)]
 
 pub mod capability;
 pub mod document;
@@ -39,9 +46,13 @@ pub mod link;
 pub mod node;
 pub mod pattern;
 pub mod safetext;
+pub mod zap;
 
 pub use capability::{AuthSupport, CapabilityReport, Note, NoteCode, PageStatus};
-pub use document::{count_words, Document, OutlineEntry, SourceKind, SCHEMA_VERSION};
+pub use document::{
+    count_words, is_internal_scheme, Document, OutlineEntry, SourceKind, INTERNAL_SCHEMES,
+    SCHEMA_VERSION,
+};
 pub use filter::{BlockedRequest, FilterReport, Removal, RemovalReason};
 pub use form::{
     ChoiceOption, Encoding, Field, FieldKind, FieldState, Form, FormIntent, FormMethod,
@@ -56,6 +67,7 @@ pub use node::{
 };
 pub use pattern::{ItemStyle, PagePattern, RenderPolicy, SidebarFocus};
 pub use safetext::{SafeText, SanitizeReport};
+pub use zap::{active_selectors, Element, Selector, SelectorIndex, ZapRule, ALL_SITES};
 
 /// Errors an adapter can return.
 #[derive(Debug, thiserror::Error)]

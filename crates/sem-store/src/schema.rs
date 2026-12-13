@@ -138,6 +138,27 @@ pub static MIGRATIONS: &[Migration] = &[
             CREATE INDEX history_last_visit_ms ON history(last_visit_ms DESC);
         ",
     },
+    Migration {
+        version: 7,
+        name: "007_zap_rules",
+        // The zapper's persistence (§8). A rule is (domain, selector); the preview is
+        // there so `:zaps` can show what was hidden rather than a bare selector nobody
+        // will recognise a week later.
+        //
+        // Zapping the same element twice is not two rules, hence the unique index —
+        // it also makes "already hidden" a cheap question to ask.
+        sql: r"
+            CREATE TABLE zap_rules (
+                id         INTEGER PRIMARY KEY,
+                domain     TEXT NOT NULL,
+                selector   TEXT NOT NULL,
+                preview    TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
+            );
+            CREATE UNIQUE INDEX zap_rules_key ON zap_rules(domain, selector);
+            CREATE INDEX zap_rules_domain ON zap_rules(domain);
+        ",
+    },
 ];
 
 /// The schema version this build expects.
@@ -160,7 +181,11 @@ pub fn migrate(conn: &Connection) -> Result<u32> {
     )?;
 
     let current: u32 = conn
-        .query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
         .unwrap_or(0);
 
     for m in MIGRATIONS {
@@ -185,7 +210,11 @@ pub fn migrate(conn: &Connection) -> Result<u32> {
         }
     }
 
-    conn.query_row("SELECT COALESCE(MAX(version), 0) FROM schema_migrations", [], |r| r.get(0))
+    conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |r| r.get(0),
+    )
 }
 
 /// Seconds since the Unix epoch.
@@ -206,6 +235,16 @@ pub fn now_millis() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -213,7 +252,14 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         let v = migrate(&conn).unwrap();
         assert_eq!(v, latest_version());
-        for table in ["history", "bookmarks", "downloads", "cookies", "offline", "page_text"] {
+        for table in [
+            "history",
+            "bookmarks",
+            "downloads",
+            "cookies",
+            "offline",
+            "page_text",
+        ] {
             let n: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM sqlite_master WHERE name = ?1",
@@ -241,7 +287,11 @@ mod tests {
     fn versions_are_ordered_and_unique() {
         let mut seen = Vec::new();
         for (i, m) in MIGRATIONS.iter().enumerate() {
-            assert_eq!(m.version as usize, i + 1, "migration versions must be dense and ordered");
+            assert_eq!(
+                m.version as usize,
+                i + 1,
+                "migration versions must be dense and ordered"
+            );
             assert!(!seen.contains(&m.version));
             seen.push(m.version);
             assert!(!m.name.is_empty());
@@ -266,9 +316,11 @@ mod tests {
         let v = migrate(&conn).unwrap();
         assert_eq!(v, latest_version());
         let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'cookies'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'cookies'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 1);
     }
@@ -285,9 +337,11 @@ mod tests {
         )
         .unwrap();
         let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM page_text WHERE page_text MATCH 'ownership'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM page_text WHERE page_text MATCH 'ownership'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 1);
     }
@@ -296,12 +350,17 @@ mod tests {
     fn fts_tokenizer_folds_diacritics() {
         let conn = Connection::open_in_memory().unwrap();
         migrate(&conn).unwrap();
-        conn.execute("INSERT INTO page_text (url, title, body) VALUES ('u', 't', 'café')", [])
-            .unwrap();
+        conn.execute(
+            "INSERT INTO page_text (url, title, body) VALUES ('u', 't', 'café')",
+            [],
+        )
+        .unwrap();
         let n: i64 = conn
-            .query_row("SELECT COUNT(*) FROM page_text WHERE page_text MATCH 'cafe'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT COUNT(*) FROM page_text WHERE page_text MATCH 'cafe'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(n, 1, "search must be diacritic-tolerant");
     }

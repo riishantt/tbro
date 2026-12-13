@@ -87,6 +87,8 @@ pub enum Command {
     ToggleInputs,
     ToggleLinks,
     ToggleSinglePane,
+    /// Hide both side panels and give the reading pane the whole width.
+    FocusMode,
     CyclePane,
 
     // --- interaction ---
@@ -112,6 +114,13 @@ pub enum Command {
     TabPrev,
     TabSelect(usize),
 
+    /// Open the image on screen at full size.
+    ViewImage,
+    /// Open the chat page.
+    Chat,
+    /// Forget the conversation on the chat page.
+    ChatClear,
+
     // --- data ---
     History,
     Bookmarks,
@@ -133,9 +142,23 @@ pub enum Command {
     Help,
     Settings,
     /// Set a configuration key.
-    Set { key: String, value: String },
+    Set {
+        key: String,
+        value: String,
+    },
     Source,
     FilterReport,
+
+    // --- element hiding (§8) ---
+    /// Enter the element picker.
+    Zap,
+    /// Forget hiding rules: for this site, for a named site, or everywhere.
+    ZapReset(Option<String>),
+    /// Show the rule list.
+    ZapList,
+    /// Forget rule number `n` from that list.
+    ZapRemove(usize),
+
     ClassifyReport,
     Pipe(String),
     Save(String),
@@ -185,6 +208,7 @@ impl Command {
             "toggle-inputs" => Self::ToggleInputs,
             "toggle-links" => Self::ToggleLinks,
             "toggle-single-pane" => Self::ToggleSinglePane,
+            "focus-mode" => Self::FocusMode,
             "cycle-pane" => Self::CyclePane,
 
             "activate" => Self::Activate,
@@ -206,6 +230,9 @@ impl Command {
             "tab-next" => Self::TabNext,
             "tab-prev" => Self::TabPrev,
 
+            "view-image" => Self::ViewImage,
+            "chat" => Self::Chat,
+            "chat-clear" => Self::ChatClear,
             "history" => Self::History,
             "bookmarks" => Self::Bookmarks,
             "bookmark-add" => Self::BookmarkAdd,
@@ -224,6 +251,9 @@ impl Command {
             "settings" => Self::Settings,
             "source" => Self::Source,
             "filter-report" => Self::FilterReport,
+            "zap" => Self::Zap,
+            "zap-reset" => Self::ZapReset(None),
+            "zap-list" | "zaps" => Self::ZapList,
             "classify-report" => Self::ClassifyReport,
             "edit" => Self::Edit,
             "command" => Self::CommandMode,
@@ -241,7 +271,11 @@ impl Command {
         }
         let (name, rest) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
         let rest = rest.trim();
-        let arg = if rest.is_empty() { None } else { Some(rest.to_string()) };
+        let arg = if rest.is_empty() {
+            None
+        } else {
+            Some(rest.to_string())
+        };
 
         match name {
             "open" | "o" | "e" => Self::Open(arg),
@@ -270,7 +304,10 @@ impl Command {
                 None => Self::Settings,
                 Some(a) => {
                     let (k, v) = a.split_once([' ', '=']).unwrap_or((a.as_str(), ""));
-                    Self::Set { key: k.trim().to_string(), value: v.trim().to_string() }
+                    Self::Set {
+                        key: k.trim().to_string(),
+                        value: v.trim().to_string(),
+                    }
                 }
             },
             "cookies" => match arg.as_deref() {
@@ -290,6 +327,16 @@ impl Command {
             },
             "source" | "view-source" => Self::Source,
             "filter-report" | "filter" => Self::FilterReport,
+            "zap" => Self::Zap,
+            "zaps" | "hidden" => Self::ZapList,
+            // `:zap-reset` clears this site, `:zap-reset all` clears every site, and
+            // `:zap-reset example.com` clears one named site.
+            "zap-reset" | "unzap" => Self::ZapReset(arg),
+            "zap-remove" | "zap-rm" => arg
+                .as_deref()
+                .and_then(|a| a.trim().parse::<usize>().ok())
+                .filter(|n| *n > 0)
+                .map_or_else(|| Self::Unknown(line.to_string()), Self::ZapRemove),
             "classify-report" | "classify" => Self::ClassifyReport,
             "pipe" | "|" => arg.map_or_else(|| Self::Unknown(line.to_string()), Self::Pipe),
             "edit" => Self::Edit,
@@ -355,11 +402,37 @@ impl Command {
     #[must_use]
     pub fn command_names() -> &'static [&'static str] {
         &[
-            "open", "search", "home", "feed", "back", "forward", "reload", "stop",
-            "bookmark", "bookmarks", "history", "download", "downloads", "save",
-            "settings", "set", "cookies", "cache", "source", "filter-report",
-            "classify-report", "pipe", "edit", "find", "tab", "tabclose", "tabs",
-            "help", "quit", "top", "bottom",
+            "open",
+            "search",
+            "home",
+            "feed",
+            "back",
+            "forward",
+            "reload",
+            "stop",
+            "bookmark",
+            "bookmarks",
+            "history",
+            "download",
+            "downloads",
+            "save",
+            "settings",
+            "set",
+            "cookies",
+            "cache",
+            "source",
+            "filter-report",
+            "classify-report",
+            "pipe",
+            "edit",
+            "find",
+            "tab",
+            "tabclose",
+            "tabs",
+            "help",
+            "quit",
+            "top",
+            "bottom",
         ]
     }
 }
@@ -377,6 +450,16 @@ impl fmt::Display for Command {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -411,7 +494,10 @@ mod tests {
 
     #[test]
     fn cookies_clear_parses_its_optional_domain() {
-        assert_eq!(Command::parse_line(":cookies clear"), Command::CookiesClear(None));
+        assert_eq!(
+            Command::parse_line(":cookies clear"),
+            Command::CookiesClear(None)
+        );
         assert_eq!(
             Command::parse_line(":cookies clear example.test"),
             Command::CookiesClear(Some("example.test".into()))
@@ -423,19 +509,31 @@ mod tests {
     fn set_parses_both_separators() {
         assert_eq!(
             Command::parse_line(":set theme light"),
-            Command::Set { key: "theme".into(), value: "light".into() }
+            Command::Set {
+                key: "theme".into(),
+                value: "light".into()
+            }
         );
         assert_eq!(
             Command::parse_line(":set theme=light"),
-            Command::Set { key: "theme".into(), value: "light".into() }
+            Command::Set {
+                key: "theme".into(),
+                value: "light".into()
+            }
         );
         assert_eq!(Command::parse_line(":settings"), Command::Settings);
     }
 
     #[test]
     fn pipe_and_save_take_their_arguments() {
-        assert_eq!(Command::parse_line(":pipe wc -w"), Command::Pipe("wc -w".into()));
-        assert_eq!(Command::parse_line(":save /tmp/page.txt"), Command::Save("/tmp/page.txt".into()));
+        assert_eq!(
+            Command::parse_line(":pipe wc -w"),
+            Command::Pipe("wc -w".into())
+        );
+        assert_eq!(
+            Command::parse_line(":save /tmp/page.txt"),
+            Command::Save("/tmp/page.txt".into())
+        );
         // A bare `:pipe` has nothing to pipe to.
         assert!(matches!(Command::parse_line(":pipe"), Command::Unknown(_)));
     }

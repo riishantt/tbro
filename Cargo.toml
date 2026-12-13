@@ -13,9 +13,12 @@ members = [
     "crates/sem-engine",
     "crates/sem-ui",
     "crates/sem-plugin",
-    "crates/sembrowse",
+    "crates/tbro",
     "xtask",
 ]
+# `cargo-fuzz` builds these on nightly with a sanitizer; in the workspace they would make
+# an ordinary `cargo build` need nightly too.
+exclude = ["fuzz"]
 
 # The workspace root is a package too (it hosts the cross-crate integration tests), so
 # without this `cargo build` would build only that and skip the browser.
@@ -32,7 +35,7 @@ default-members = [
     "crates/sem-engine",
     "crates/sem-ui",
     "crates/sem-plugin",
-    "crates/sembrowse",
+    "crates/tbro",
 ]
 
 [workspace.package]
@@ -40,7 +43,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/rishant/sembrowse"
+repository = "https://github.com/rishant/tbro"
 authors = ["SemBrowse contributors"]
 
 [workspace.dependencies]
@@ -112,7 +115,7 @@ strip = "symbols"
 # can depend on every crate at once. §28 asks for HTML → tree → render, form → submit,
 # and the hostile suite; each of those spans layers that no single crate can test alone.
 [package]
-name = "sembrowse-tests"
+name = "tbro-tests"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -218,7 +218,10 @@ impl FieldKind {
     /// Buttons do not contribute a name/value pair unless activated.
     #[must_use]
     pub const fn is_button(self) -> bool {
-        matches!(self, Self::Submit | Self::Reset | Self::Button | Self::ImageSubmit)
+        matches!(
+            self,
+            Self::Submit | Self::Reset | Self::Button | Self::ImageSubmit
+        )
     }
 
     /// Value must be masked on screen and never logged.
@@ -330,13 +333,18 @@ impl Field {
     #[must_use]
     pub fn new(id: FieldId, kind: FieldKind, label: Inference<String>) -> Self {
         let state = match kind {
-            FieldKind::Checkbox | FieldKind::Radio => {
-                FieldState::Toggle { checked: false, value: "on".into() }
-            }
-            FieldKind::Select => FieldState::Choice { selected: Vec::new() },
+            FieldKind::Checkbox | FieldKind::Radio => FieldState::Toggle {
+                checked: false,
+                value: "on".into(),
+            },
+            FieldKind::Select => FieldState::Choice {
+                selected: Vec::new(),
+            },
             FieldKind::File => FieldState::Files { paths: Vec::new() },
             k if k.is_button() => FieldState::Inert,
-            _ => FieldState::Text { value: String::new() },
+            _ => FieldState::Text {
+                value: String::new(),
+            },
         };
         Self {
             id,
@@ -390,7 +398,10 @@ impl Field {
                 .join(", "),
             FieldState::Files { paths } => paths
                 .iter()
-                .map(|p| p.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()))
+                .map(|p| {
+                    p.file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+                })
                 .collect::<Vec<_>>()
                 .join(", "),
             FieldState::Inert => String::new(),
@@ -408,7 +419,9 @@ impl Field {
     /// spec and getting it wrong silently drops fields servers require.
     #[must_use]
     pub fn is_submittable(&self) -> bool {
-        !self.disabled && self.name.as_ref().is_some_and(|n| !n.is_empty()) && !self.kind.is_button()
+        !self.disabled
+            && self.name.as_ref().is_some_and(|n| !n.is_empty())
+            && !self.kind.is_button()
     }
 
     /// Name/value pairs this field contributes, in document order.
@@ -444,7 +457,14 @@ impl Field {
                 } else {
                     paths
                         .iter()
-                        .map(|p| (name.clone(), WireValue::File { path: Some(p.clone()) }))
+                        .map(|p| {
+                            (
+                                name.clone(),
+                                WireValue::File {
+                                    path: Some(p.clone()),
+                                },
+                            )
+                        })
                         .collect()
                 }
             }
@@ -546,7 +566,9 @@ impl Form {
 
     /// Fields the user can see and edit — everything except hidden fields and buttons.
     pub fn visible_fields(&self) -> impl Iterator<Item = &Field> {
-        self.fields.iter().filter(|f| !f.kind.is_hidden() && !f.kind.is_button())
+        self.fields
+            .iter()
+            .filter(|f| !f.kind.is_hidden() && !f.kind.is_button())
     }
 
     #[must_use]
@@ -580,7 +602,9 @@ impl Form {
             .and_then(|id| self.submits.iter().find(|b| b.field_id == id))
             .or_else(|| self.submits.iter().find(|b| !b.disabled));
 
-        let action = button.and_then(|b| b.form_action.clone()).unwrap_or_else(|| self.action.clone());
+        let action = button
+            .and_then(|b| b.form_action.clone())
+            .unwrap_or_else(|| self.action.clone());
         let method = button.and_then(|b| b.form_method).unwrap_or(self.method);
         let enctype = button.and_then(|b| b.form_enctype).unwrap_or(self.enctype);
 
@@ -611,7 +635,9 @@ impl Form {
     /// True when this form has the shape of a credential form.
     #[must_use]
     pub fn has_password_field(&self) -> bool {
-        self.fields.iter().any(|f| f.kind == FieldKind::Password && !f.disabled)
+        self.fields
+            .iter()
+            .any(|f| f.kind == FieldKind::Password && !f.disabled)
     }
 
     #[must_use]
@@ -645,9 +671,13 @@ impl SubmitRequest {
         pairs: Vec<(String, WireValue)>,
     ) -> Self {
         match method {
-            FormMethod::Dialog => {
-                Self { method, url: action, body: None, content_type: None, files: Vec::new() }
-            }
+            FormMethod::Dialog => Self {
+                method,
+                url: action,
+                body: None,
+                content_type: None,
+                files: Vec::new(),
+            },
             FormMethod::Get => {
                 // GET *replaces* the action URL's query string; it never appends to it.
                 let text: Vec<(String, String)> = pairs
@@ -666,7 +696,13 @@ impl SubmitRequest {
                     .collect();
                 action.set_query(Some(&urlencode_pairs(&text)));
                 action.set_fragment(None);
-                Self { method, url: action, body: None, content_type: None, files: Vec::new() }
+                Self {
+                    method,
+                    url: action,
+                    body: None,
+                    content_type: None,
+                    files: Vec::new(),
+                }
             }
             FormMethod::Post => match enctype {
                 Encoding::Multipart => {
@@ -701,16 +737,16 @@ impl SubmitRequest {
                 Encoding::UrlEncoded => {
                     let text: Vec<(String, String)> = pairs
                         .into_iter()
-                        .filter_map(|(k, v)| match v {
-                            WireValue::Text(t) => Some((k, t)),
+                        .map(|(k, v)| match v {
+                            WireValue::Text(t) => (k, t),
                             // A urlencoded form with a file input sends only the filename.
-                            WireValue::File { path } => Some((
+                            WireValue::File { path } => (
                                 k,
                                 path.and_then(|p| {
                                     p.file_name().map(|n| n.to_string_lossy().into_owned())
                                 })
                                 .unwrap_or_default(),
-                            )),
+                            ),
                         })
                         .collect();
                     Self {
@@ -728,7 +764,10 @@ impl SubmitRequest {
     /// Body as UTF-8 for tests and the wire-golden snapshots.
     #[must_use]
     pub fn body_string(&self) -> String {
-        self.body.as_ref().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default()
+        self.body
+            .as_ref()
+            .map(|b| String::from_utf8_lossy(b).into_owned())
+            .unwrap_or_default()
     }
 }
 
@@ -777,8 +816,10 @@ fn make_boundary() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-    format!("----SemBrowseBoundary{t:016x}{n:08x}")
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    format!("----TbroBoundary{t:016x}{n:08x}")
 }
 
 /// Build a `multipart/form-data` body. File parts are emitted with an empty payload and
@@ -843,6 +884,16 @@ fn escape_quotes(s: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use crate::inference::{Inference, InferenceSource};
 
@@ -885,24 +936,45 @@ mod tests {
 
     #[test]
     fn unchecked_checkbox_is_absent_not_false() {
-        let mut cb = Field::new(FieldId(0), FieldKind::Checkbox, Inference::fallback("Opt".into()));
+        let mut cb = Field::new(
+            FieldId(0),
+            FieldKind::Checkbox,
+            Inference::fallback("Opt".into()),
+        );
         cb.name = Some("subscribe".into());
-        cb.state = FieldState::Toggle { checked: false, value: "yes".into() };
+        cb.state = FieldState::Toggle {
+            checked: false,
+            value: "yes".into(),
+        };
         let form = form_with(vec![cb, text_field(1, "email", "a@b.c")]);
         assert_eq!(form.build_request(None).body_string(), "email=a%40b.c");
     }
 
     #[test]
     fn checked_checkbox_submits_its_value() {
-        let mut cb = Field::new(FieldId(0), FieldKind::Checkbox, Inference::fallback("Opt".into()));
+        let mut cb = Field::new(
+            FieldId(0),
+            FieldKind::Checkbox,
+            Inference::fallback("Opt".into()),
+        );
         cb.name = Some("subscribe".into());
-        cb.state = FieldState::Toggle { checked: true, value: "yes".into() };
-        assert_eq!(form_with(vec![cb]).build_request(None).body_string(), "subscribe=yes");
+        cb.state = FieldState::Toggle {
+            checked: true,
+            value: "yes".into(),
+        };
+        assert_eq!(
+            form_with(vec![cb]).build_request(None).body_string(),
+            "subscribe=yes"
+        );
     }
 
     #[test]
     fn radio_group_submits_exactly_one_value() {
-        let mut r = Field::new(FieldId(0), FieldKind::Radio, Inference::fallback("Size".into()));
+        let mut r = Field::new(
+            FieldId(0),
+            FieldKind::Radio,
+            Inference::fallback("Size".into()),
+        );
         r.name = Some("size".into());
         r.options = vec![
             ChoiceOption::new("s", "Small"),
@@ -910,18 +982,33 @@ mod tests {
             ChoiceOption::new("l", "Large"),
         ];
         r.state = FieldState::Choice { selected: vec![1] };
-        assert_eq!(form_with(vec![r]).build_request(None).body_string(), "size=m");
+        assert_eq!(
+            form_with(vec![r]).build_request(None).body_string(),
+            "size=m"
+        );
     }
 
     #[test]
     fn select_multiple_submits_repeated_keys() {
-        let mut s = Field::new(FieldId(0), FieldKind::Select, Inference::fallback("Tags".into()));
+        let mut s = Field::new(
+            FieldId(0),
+            FieldKind::Select,
+            Inference::fallback("Tags".into()),
+        );
         s.name = Some("tag".into());
         s.multiple = true;
-        s.options =
-            vec![ChoiceOption::new("a", "A"), ChoiceOption::new("b", "B"), ChoiceOption::new("c", "C")];
-        s.state = FieldState::Choice { selected: vec![0, 2] };
-        assert_eq!(form_with(vec![s]).build_request(None).body_string(), "tag=a&tag=c");
+        s.options = vec![
+            ChoiceOption::new("a", "A"),
+            ChoiceOption::new("b", "B"),
+            ChoiceOption::new("c", "C"),
+        ];
+        s.state = FieldState::Choice {
+            selected: vec![0, 2],
+        };
+        assert_eq!(
+            form_with(vec![s]).build_request(None).body_string(),
+            "tag=a&tag=c"
+        );
     }
 
     #[test]
@@ -930,15 +1017,25 @@ mod tests {
         d.disabled = true;
         let mut r = text_field(1, "readonly_one", "y");
         r.readonly = true;
-        assert_eq!(form_with(vec![d, r]).build_request(None).body_string(), "readonly_one=y");
+        assert_eq!(
+            form_with(vec![d, r]).build_request(None).body_string(),
+            "readonly_one=y"
+        );
     }
 
     #[test]
     fn only_the_activated_submit_button_contributes() {
-        let mut save = Field::new(FieldId(10), FieldKind::Submit, Inference::fallback("Save".into()));
+        let mut save = Field::new(
+            FieldId(10),
+            FieldKind::Submit,
+            Inference::fallback("Save".into()),
+        );
         save.name = Some("action".into());
-        let mut delete =
-            Field::new(FieldId(11), FieldKind::Submit, Inference::fallback("Delete".into()));
+        let mut delete = Field::new(
+            FieldId(11),
+            FieldKind::Submit,
+            Inference::fallback("Delete".into()),
+        );
         delete.name = Some("action".into());
 
         let mut form = form_with(vec![text_field(0, "id", "7"), save, delete]);
@@ -955,18 +1052,31 @@ mod tests {
             },
         ];
 
-        assert_eq!(form.build_request(Some(FieldId(11))).body_string(), "id=7&action=delete");
+        assert_eq!(
+            form.build_request(Some(FieldId(11))).body_string(),
+            "id=7&action=delete"
+        );
         // Exactly one `action=` pair, never both.
-        assert_eq!(form.build_request(Some(FieldId(10))).body_string(), "id=7&action=save");
+        assert_eq!(
+            form.build_request(Some(FieldId(10))).body_string(),
+            "id=7&action=save"
+        );
     }
 
     #[test]
     fn enter_in_a_field_activates_the_first_submit_button() {
-        let mut b = Field::new(FieldId(9), FieldKind::Submit, Inference::fallback("Go".into()));
+        let mut b = Field::new(
+            FieldId(9),
+            FieldKind::Submit,
+            Inference::fallback("Go".into()),
+        );
         b.name = Some("go".into());
         let mut form = form_with(vec![text_field(0, "q", "x"), b]);
-        form.submits =
-            vec![SubmitButton { name: Some("go".into()), value: Some("1".into()), ..SubmitButton::new(FieldId(9), "Go") }];
+        form.submits = vec![SubmitButton {
+            name: Some("go".into()),
+            value: Some("1".into()),
+            ..SubmitButton::new(FieldId(9), "Go")
+        }];
         assert_eq!(form.build_request(None).body_string(), "q=x&go=1");
     }
 
@@ -1007,14 +1117,24 @@ mod tests {
 
     #[test]
     fn multipart_encodes_files_and_text() {
-        let mut file = Field::new(FieldId(1), FieldKind::File, Inference::fallback("CV".into()));
+        let mut file = Field::new(
+            FieldId(1),
+            FieldKind::File,
+            Inference::fallback("CV".into()),
+        );
         file.name = Some("cv".into());
-        file.state = FieldState::Files { paths: vec![PathBuf::from("/tmp/resume.pdf")] };
+        file.state = FieldState::Files {
+            paths: vec![PathBuf::from("/tmp/resume.pdf")],
+        };
         let mut form = form_with(vec![text_field(0, "name", "Ada"), file]);
         form.enctype = Encoding::Multipart;
         let req = form.build_request(None);
         let body = req.body_string();
-        assert!(req.content_type.as_deref().unwrap().starts_with("multipart/form-data; boundary="));
+        assert!(req
+            .content_type
+            .as_deref()
+            .unwrap()
+            .starts_with("multipart/form-data; boundary="));
         assert!(body.contains("Content-Disposition: form-data; name=\"name\"\r\n\r\nAda"));
         assert!(body.contains("filename=\"resume.pdf\""));
         assert_eq!(req.files.len(), 1);
@@ -1027,20 +1147,29 @@ mod tests {
         f.name = Some("a\r\nX-Injected: 1".into());
         let mut form = form_with(vec![f]);
         form.enctype = Encoding::Multipart;
-        assert!(!form.build_request(None).body_string().contains("X-Injected: 1\r\n\r\n"));
+        assert!(!form
+            .build_request(None)
+            .body_string()
+            .contains("X-Injected: 1\r\n\r\n"));
     }
 
     #[test]
     fn unnamed_fields_are_not_submitted() {
         let mut f = text_field(0, "x", "v");
         f.name = None;
-        assert!(form_with(vec![f]).build_request(None).body_string().is_empty());
+        assert!(form_with(vec![f])
+            .build_request(None)
+            .body_string()
+            .is_empty());
     }
 
     #[test]
     fn passwords_are_masked_for_display() {
-        let mut p =
-            Field::new(FieldId(0), FieldKind::Password, Inference::fallback("Password".into()));
+        let mut p = Field::new(
+            FieldId(0),
+            FieldKind::Password,
+            Inference::fallback("Password".into()),
+        );
         p.state = FieldState::text("hunter2");
         assert_eq!(p.display_value(), "•••••••");
         assert!(!p.display_value().contains("hunter2"));

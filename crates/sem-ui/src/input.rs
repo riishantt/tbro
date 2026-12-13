@@ -10,6 +10,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use sem_config::{Key, KeyChord, Mods};
+use sem_engine::ZapAction;
 
 /// Translate a `crossterm` key event.
 ///
@@ -183,7 +184,10 @@ pub fn apply_edit(cursor: &mut sem_text::TextCursor, action: &EditAction) -> boo
         EditAction::DeleteWordBack => cursor.delete_word_back(),
         EditAction::DeleteToStart => cursor.delete_to_start(),
         EditAction::DeleteToEnd => cursor.delete_to_end(),
-        EditAction::Submit | EditAction::Cancel | EditAction::Previous | EditAction::Next
+        EditAction::Submit
+        | EditAction::Cancel
+        | EditAction::Previous
+        | EditAction::Next
         | EditAction::Ignored => false,
     }
 }
@@ -212,8 +216,38 @@ pub fn hint_action(chord: KeyChord) -> HintAction {
     }
 }
 
+/// Translate a key press for the element picker (§8).
+///
+/// The picker is modal, so this runs before the keymap and deliberately does not consult
+/// it: `j` and `k` scroll the page everywhere else, and a user in the middle of aiming at
+/// an ad should not have the page move under them. Both vim keys and arrows work, because
+/// the picker is the one mode a user may reach without knowing the rest of the keymap.
+#[must_use]
+pub fn zap_action(chord: KeyChord) -> ZapAction {
+    match chord.key {
+        Key::Char('j') | Key::Down => ZapAction::Next,
+        Key::Char('k') | Key::Up => ZapAction::Prev,
+        // Widen selects the enclosing element, so it goes with "out and left".
+        Key::Char('h') | Key::Left => ZapAction::Widen,
+        Key::Char('l') | Key::Right => ZapAction::Narrow,
+        Key::Enter | Key::Char('x') => ZapAction::Confirm,
+        Key::Esc | Key::Char('q') => ZapAction::Cancel,
+        _ => ZapAction::Ignored,
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use crossterm::event::KeyEventState;
 
@@ -249,9 +283,24 @@ mod tests {
 
     #[test]
     fn special_keys_translate() {
-        assert_eq!(translate(press(KeyCode::Tab, KeyModifiers::NONE)).unwrap().key, Key::Tab);
-        assert_eq!(translate(press(KeyCode::Esc, KeyModifiers::NONE)).unwrap().key, Key::Esc);
-        assert_eq!(translate(press(KeyCode::F(5), KeyModifiers::NONE)).unwrap().key, Key::F(5));
+        assert_eq!(
+            translate(press(KeyCode::Tab, KeyModifiers::NONE))
+                .unwrap()
+                .key,
+            Key::Tab
+        );
+        assert_eq!(
+            translate(press(KeyCode::Esc, KeyModifiers::NONE))
+                .unwrap()
+                .key,
+            Key::Esc
+        );
+        assert_eq!(
+            translate(press(KeyCode::F(5), KeyModifiers::NONE))
+                .unwrap()
+                .key,
+            Key::F(5)
+        );
         let bt = translate(press(KeyCode::BackTab, KeyModifiers::SHIFT)).unwrap();
         assert_eq!(bt.key, Key::BackTab);
         assert!(!bt.mods.shift, "BackTab already means shift-tab");
@@ -277,7 +326,10 @@ mod tests {
             kind: KeyEventKind::Repeat,
             state: KeyEventState::NONE,
         };
-        assert!(translate(repeat).is_some(), "holding a key must keep scrolling");
+        assert!(
+            translate(repeat).is_some(),
+            "holding a key must keep scrolling"
+        );
     }
 
     #[test]
@@ -287,8 +339,14 @@ mod tests {
         let mut seq = sem_config::KeySequence::new();
         let g = translate(press(KeyCode::Char('g'), KeyModifiers::NONE)).unwrap();
         let o = translate(press(KeyCode::Char('o'), KeyModifiers::NONE)).unwrap();
-        assert!(matches!(seq.feed(&map, g), sem_config::KeyOutcome::Pending(_)));
-        assert_eq!(seq.feed(&map, o), sem_config::KeyOutcome::Action("open".into()));
+        assert!(matches!(
+            seq.feed(&map, g),
+            sem_config::KeyOutcome::Pending(_)
+        ));
+        assert_eq!(
+            seq.feed(&map, o),
+            sem_config::KeyOutcome::Action("open".into())
+        );
     }
 
     #[test]
@@ -337,7 +395,11 @@ mod tests {
         apply_edit(&mut cursor, &EditAction::Home);
         apply_edit(&mut cursor, &EditAction::Right);
         apply_edit(&mut cursor, &EditAction::Delete);
-        assert_eq!(cursor.text(), "hll", "the accented cluster must delete as one");
+        assert_eq!(
+            cursor.text(),
+            "hll",
+            "the accented cluster must delete as one"
+        );
     }
 
     #[test]
@@ -363,7 +425,11 @@ mod tests {
 
     #[test]
     fn unknown_key_codes_do_not_panic() {
-        assert!(translate(press(KeyCode::Media(crossterm::event::MediaKeyCode::Play), KeyModifiers::NONE)).is_none());
+        assert!(translate(press(
+            KeyCode::Media(crossterm::event::MediaKeyCode::Play),
+            KeyModifiers::NONE
+        ))
+        .is_none());
         assert!(translate(press(KeyCode::Null, KeyModifiers::NONE)).is_none());
     }
 }

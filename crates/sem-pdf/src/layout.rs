@@ -35,6 +35,19 @@ pub struct ImageBlock {
     pub width: u32,
     pub height: u32,
     pub caption: Option<String>,
+    /// The bytes, when they are in a form a decoder can take as-is.
+    ///
+    /// `None` means the image is there but not readable — a JPEG 2000 or JBIG2 stream,
+    /// say. That is a different statement from "there is no image", and the renderer says
+    /// so rather than showing a gap.
+    pub data: Option<EmbeddedImage>,
+}
+
+/// Image bytes lifted out of a PDF, with the media type that says how to read them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedImage {
+    pub mime: String,
+    pub bytes: Vec<u8>,
 }
 
 /// One block in reading order.
@@ -75,7 +88,12 @@ pub struct Page {
 impl Page {
     #[must_use]
     pub fn empty(number: u32) -> Self {
-        Self { number, width: 612.0, height: 792.0, ..Self::default() }
+        Self {
+            number,
+            width: 612.0,
+            height: 792.0,
+            ..Self::default()
+        }
     }
 
     #[must_use]
@@ -152,7 +170,10 @@ fn split_blocks(text: &str) -> Vec<String> {
             let p = prev.trim_end();
             !p.ends_with(['.', '!', '?', ':', '。', '！', '？', '।'])
                 && p.chars().count() > 40
-                && line.chars().next().is_some_and(|c| !c.is_uppercase() || p.ends_with(','))
+                && line
+                    .chars()
+                    .next()
+                    .is_some_and(|c| !c.is_uppercase() || p.ends_with(','))
         });
         if continues {
             if let Some(prev) = out.last_mut() {
@@ -191,7 +212,11 @@ pub fn reading_order(page: &Page) -> Vec<Block> {
             a.y()
                 .partial_cmp(&b.y())
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.x().partial_cmp(&b.x()).unwrap_or(std::cmp::Ordering::Equal))
+                .then(
+                    a.x()
+                        .partial_cmp(&b.x())
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
         });
         return blocks;
     }
@@ -211,7 +236,11 @@ pub fn reading_order(page: &Page) -> Vec<Block> {
             a.y()
                 .partial_cmp(&b.y())
                 .unwrap_or(std::cmp::Ordering::Equal)
-                .then(a.x().partial_cmp(&b.x()).unwrap_or(std::cmp::Ordering::Equal))
+                .then(
+                    a.x()
+                        .partial_cmp(&b.x())
+                        .unwrap_or(std::cmp::Ordering::Equal),
+                )
         });
         out.extend(bucket);
     }
@@ -235,7 +264,11 @@ pub fn detect_columns(page: &Page) -> usize {
         }
         let start = ((t.x / page.width) * BINS as f32).floor().max(0.0) as usize;
         let end = (((t.x + t.width) / page.width) * BINS as f32).ceil() as usize;
-        for bin in occupancy.iter_mut().take(end.min(BINS)).skip(start.min(BINS - 1)) {
+        for bin in occupancy
+            .iter_mut()
+            .take(end.min(BINS))
+            .skip(start.min(BINS - 1))
+        {
             *bin += 1;
         }
     }
@@ -301,7 +334,10 @@ pub fn heading_size_thresholds(pages: &[Page]) -> HeadingSizes {
             if chars == 0 {
                 continue;
             }
-            match weight.iter_mut().find(|(s, _)| (*s - t.font_size).abs() < 0.5) {
+            match weight
+                .iter_mut()
+                .find(|(s, _)| (*s - t.font_size).abs() < 0.5)
+            {
                 Some((_, w)) => *w += chars,
                 None => weight.push((t.font_size, chars)),
             }
@@ -330,6 +366,16 @@ pub fn heading_size_thresholds(pages: &[Page]) -> HeadingSizes {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn tb(text: &str, x: f32, y: f32, size: f32) -> TextBlock {
@@ -351,7 +397,11 @@ mod tests {
             number: 1,
             width: 612.0,
             height: 792.0,
-            text: vec![tb("third", 72.0, 300.0, 11.0), tb("first", 72.0, 100.0, 11.0), tb("second", 72.0, 200.0, 11.0)],
+            text: vec![
+                tb("third", 72.0, 300.0, 11.0),
+                tb("first", 72.0, 100.0, 11.0),
+                tb("second", 72.0, 200.0, 11.0),
+            ],
             images: vec![],
         };
         let order: Vec<String> = reading_order(&page)
@@ -369,10 +419,22 @@ mod tests {
         // The failure this whole module exists to prevent.
         let mut text = Vec::new();
         for i in 0..5 {
-            text.push(TextBlock { width: 200.0, ..tb(&format!("left {i}"), 50.0, i as f32 * 50.0, 11.0) });
-            text.push(TextBlock { width: 200.0, ..tb(&format!("right {i}"), 340.0, i as f32 * 50.0, 11.0) });
+            text.push(TextBlock {
+                width: 200.0,
+                ..tb(&format!("left {i}"), 50.0, i as f32 * 50.0, 11.0)
+            });
+            text.push(TextBlock {
+                width: 200.0,
+                ..tb(&format!("right {i}"), 340.0, i as f32 * 50.0, 11.0)
+            });
         }
-        let page = Page { number: 1, width: 612.0, height: 792.0, text, images: vec![] };
+        let page = Page {
+            number: 1,
+            width: 612.0,
+            height: 792.0,
+            text,
+            images: vec![],
+        };
         assert_eq!(detect_columns(&page), 2);
 
         let order: Vec<String> = reading_order(&page)
@@ -391,9 +453,18 @@ mod tests {
     #[test]
     fn a_single_column_page_is_not_split() {
         let text: Vec<TextBlock> = (0..8)
-            .map(|i| TextBlock { width: 468.0, ..tb(&format!("line {i}"), 72.0, i as f32 * 20.0, 11.0) })
+            .map(|i| TextBlock {
+                width: 468.0,
+                ..tb(&format!("line {i}"), 72.0, i as f32 * 20.0, 11.0)
+            })
             .collect();
-        let page = Page { number: 1, width: 612.0, height: 792.0, text, images: vec![] };
+        let page = Page {
+            number: 1,
+            width: 612.0,
+            height: 792.0,
+            text,
+            images: vec![],
+        };
         assert_eq!(detect_columns(&page), 1);
     }
 
@@ -404,13 +475,17 @@ mod tests {
             number: 1,
             width: 612.0,
             height: 792.0,
-            text: vec![tb("before the figure", 72.0, 100.0, 11.0), tb("after the figure", 72.0, 400.0, 11.0)],
+            text: vec![
+                tb("before the figure", 72.0, 100.0, 11.0),
+                tb("after the figure", 72.0, 400.0, 11.0),
+            ],
             images: vec![ImageBlock {
                 x: 72.0,
                 y: 250.0,
                 width: 400,
                 height: 300,
                 caption: Some("Figure 1".into()),
+                data: None,
             }],
         };
         let order = reading_order(&page);
@@ -481,7 +556,12 @@ mod tests {
             1,
             "This is the beginning of a long sentence that wraps\nacross two lines in the PDF.\nA New Sentence Starts Here.",
         );
-        let joined = page.text.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("|");
+        let joined = page
+            .text
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join("|");
         assert!(joined.contains("wraps across two lines"), "got {joined:?}");
     }
 
@@ -493,7 +573,10 @@ mod tests {
 
     #[test]
     fn short_title_case_lines_are_marked_as_headings() {
-        let page = page_from_text(1, "Ownership Rules\n\nRust uses ownership to manage memory.");
+        let page = page_from_text(
+            1,
+            "Ownership Rules\n\nRust uses ownership to manage memory.",
+        );
         assert!(page.text[0].font_size > page.text[1].font_size);
         assert!(page.text[0].bold);
     }

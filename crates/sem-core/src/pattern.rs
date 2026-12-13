@@ -6,7 +6,9 @@
 use serde::{Deserialize, Serialize};
 
 /// What kind of page this is, structurally. Never derived from hostname.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PagePattern {
     /// Long-form prose with a dominant heading/paragraph structure.
@@ -207,7 +209,10 @@ impl RenderPolicy {
         };
         match p {
             PagePattern::Article => PROSE,
-            PagePattern::Document => RenderPolicy { sidebar: SidebarFocus::Outline, ..PROSE },
+            PagePattern::Document => RenderPolicy {
+                sidebar: SidebarFocus::Outline,
+                ..PROSE
+            },
             PagePattern::SearchResults => RenderPolicy {
                 item_style: ItemStyle::CompactNumbered,
                 expand_primary_form: true,
@@ -225,7 +230,10 @@ impl RenderPolicy {
                 show_read_time: false,
                 ..PROSE
             },
-            PagePattern::Product => RenderPolicy { show_read_time: false, ..PROSE },
+            PagePattern::Product => RenderPolicy {
+                show_read_time: false,
+                ..PROSE
+            },
             PagePattern::Dashboard => RenderPolicy {
                 sidebar: SidebarFocus::Links,
                 show_all_links: true,
@@ -239,22 +247,31 @@ impl RenderPolicy {
                 show_read_time: false,
                 ..PROSE
             },
-            PagePattern::Login | PagePattern::Registration => {
-                RenderPolicy { expand_primary_form: true, show_read_time: false, ..PROSE }
-            }
+            PagePattern::Login | PagePattern::Registration => RenderPolicy {
+                expand_primary_form: true,
+                show_read_time: false,
+                ..PROSE
+            },
             PagePattern::Conversation => RenderPolicy {
                 item_style: ItemStyle::Transcript,
                 expand_primary_form: true,
                 show_read_time: false,
                 ..PROSE
             },
-            PagePattern::Table => {
-                RenderPolicy { wide_content: true, show_read_time: false, ..PROSE }
-            }
-            PagePattern::Navigation => {
-                RenderPolicy { show_all_links: true, show_read_time: false, ..PROSE }
-            }
-            PagePattern::Error => RenderPolicy { show_read_time: false, ..PROSE },
+            PagePattern::Table => RenderPolicy {
+                wide_content: true,
+                show_read_time: false,
+                ..PROSE
+            },
+            PagePattern::Navigation => RenderPolicy {
+                show_all_links: true,
+                show_read_time: false,
+                ..PROSE
+            },
+            PagePattern::Error => RenderPolicy {
+                show_read_time: false,
+                ..PROSE
+            },
             PagePattern::Mixed | PagePattern::Unknown => PROSE,
         }
     }
@@ -262,6 +279,16 @@ impl RenderPolicy {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -279,14 +306,24 @@ mod tests {
 
     #[test]
     fn listing_patterns_use_compact_numbering() {
-        for p in [PagePattern::Listing, PagePattern::MediaListing, PagePattern::SearchResults] {
-            assert_eq!(RenderPolicy::for_pattern(p).item_style, ItemStyle::CompactNumbered);
+        for p in [
+            PagePattern::Listing,
+            PagePattern::MediaListing,
+            PagePattern::SearchResults,
+        ] {
+            assert_eq!(
+                RenderPolicy::for_pattern(p).item_style,
+                ItemStyle::CompactNumbered
+            );
         }
     }
 
     #[test]
     fn documents_get_an_outline_pane_not_a_links_list() {
-        assert_eq!(RenderPolicy::for_pattern(PagePattern::Document).sidebar, SidebarFocus::Outline);
+        assert_eq!(
+            RenderPolicy::for_pattern(PagePattern::Document).sidebar,
+            SidebarFocus::Outline
+        );
     }
 
     #[test]

@@ -4,7 +4,7 @@
 //!
 //! The engine is **synchronous and state-driven**. [`Engine::dispatch`] takes a
 //! [`Command`] and returns an [`Effect`] describing what should happen; it never performs
-//! I/O and never awaits. The host (`sembrowse`) turns effects into network requests,
+//! I/O and never awaits. The host (`tbro`) turns effects into network requests,
 //! subprocess calls, and database writes, then feeds results back through
 //! [`Engine::complete_load`].
 //!
@@ -31,6 +31,23 @@
     clippy::cast_sign_loss,
     clippy::too_many_lines
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // command dispatch: shared handling is not shared meaning
+    clippy::match_same_arms,
+    // helpers live beside their use
+    clippy::items_after_statements,
+    // `Engine` holds independent UI toggles, each meaningful on its own
+    clippy::struct_excessive_bools,
+)]
+#![allow(
+    // counts and offsets cross into i64 for storage and arithmetic
+    clippy::cast_possible_wrap,
+    // command dispatch: distinct cases that share a handler
+    clippy::if_same_then_else,
+    // dispatch takes owned commands by design
+    clippy::needless_pass_by_value,
+)]
 
 pub mod command;
 pub mod engine;
@@ -39,7 +56,12 @@ pub mod pipeline;
 pub mod tab;
 
 pub use command::{Command, Focus};
-pub use engine::{Effect, Engine, LoadRequest, PostBody, PromptKind};
-pub use internal::{human_bytes, relative_time, InternalPage, PageBuilder};
-pub use pipeline::{apply_blocked_count, apply_http_status, parse_response, AdapterUsed, Parsed};
+pub use engine::{
+    wrap_index, Effect, Engine, LoadRequest, PostBody, PromptKind, ZapAction, ZapPick,
+};
+pub use internal::{human_bytes, order_zaps, relative_time, InternalPage, PageBuilder};
+pub use pipeline::{
+    apply_blocked_count, apply_http_status, parse_response, parse_response_with, AdapterUsed,
+    PageFilters, Parsed,
+};
 pub use tab::{HistoryEntry, LoadState, Session, Tab, TabHistory, SESSION_VERSION};

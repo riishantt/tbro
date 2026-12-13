@@ -44,7 +44,12 @@ impl Theme {
 
     #[must_use]
     pub const fn all() -> &'static [Self] {
-        &[Self::Dark, Self::Light, Self::HighContrast, Self::Monochrome]
+        &[
+            Self::Dark,
+            Self::Light,
+            Self::HighContrast,
+            Self::Monochrome,
+        ]
     }
 }
 
@@ -98,7 +103,7 @@ pub enum UserAgentMode {
     /// A current, standard desktop UA, so sites do not block an unknown client.
     #[default]
     Desktop,
-    /// Identify honestly as SemBrowse. Some sites will refuse.
+    /// Identify honestly as `tbro`. Some sites will refuse.
     Honest,
     /// A user-supplied string.
     Custom(String),
@@ -110,8 +115,11 @@ pub const DEFAULT_USER_AGENT: &str =
     "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
 
 /// The honest identifier, offered as an option and used for the filter-list fetch.
-pub const HONEST_USER_AGENT: &str =
-    concat!("SemBrowse/", env!("CARGO_PKG_VERSION"), " (semantic terminal browser)");
+pub const HONEST_USER_AGENT: &str = concat!(
+    "tbro/",
+    env!("CARGO_PKG_VERSION"),
+    " (semantic terminal browser)"
+);
 
 impl UserAgentMode {
     #[must_use]
@@ -147,7 +155,7 @@ impl Default for Layout {
             max_content_width: 96,
             stacked_below_columns: 100,
             inputs_percent: 50,
-            max_image_rows: 20,
+            max_image_rows: 30,
         }
     }
 }
@@ -225,6 +233,15 @@ impl Limits {
 #[serde(default, rename_all = "kebab-case")]
 pub struct Privacy {
     pub ad_blocking: bool,
+    /// Apply the filter lists' *element-hiding* rules to the page as well as their
+    /// request-blocking rules.
+    ///
+    /// Separate from `ad_blocking` because it fails differently. Blocking a request that
+    /// turns out to be wanted costs an image; hiding an element that turns out to be
+    /// wanted costs content. Both default on — with no CSS an unhidden ad slot is just
+    /// text in the middle of the article — but a user who hits a false positive needs to
+    /// be able to switch off the half that caused it.
+    pub cosmetic_filtering: bool,
     /// Remove boilerplate: overlays, consent banners, recommendation carousels.
     pub boilerplate_removal: bool,
     /// Send a `Referer` header on cross-origin navigation.
@@ -247,6 +264,7 @@ impl Default for Privacy {
     fn default() -> Self {
         Self {
             ad_blocking: true,
+            cosmetic_filtering: true,
             boilerplate_removal: true,
             send_referer: true,
             send_dnt: true,
@@ -293,9 +311,25 @@ pub struct Settings {
     /// Command used for `o` / `O`. `"system"` means the OS default handler.
     pub external_browser: String,
 
+    // --- chat ---
+    /// Model asked for on `tbro://chat`.
+    pub chat_model: String,
+    /// Chat completions endpoint. Anything speaking the `OpenAI` wire format works, which
+    /// is most of them — including a model running locally.
+    pub chat_endpoint: String,
+    /// Standing instructions sent ahead of every conversation. Empty means none.
+    pub chat_system_prompt: String,
+
     // --- rendering ---
     pub theme: Theme,
     pub images: bool,
+    /// Accept mouse clicks and the scroll wheel.
+    ///
+    /// On by default, but worth knowing what it costs: while the browser is capturing the
+    /// mouse, your terminal's own click-to-select-text stops working, because the escape
+    /// sequences go here instead. Turn it off to get that back — most terminals also let
+    /// you hold Shift or Option to bypass capture for one drag.
+    pub mouse: bool,
     /// Run the UAX #9 reordering pass. Turn off for terminals that do their own bidi.
     pub bidi_reorder: bool,
     /// Show `~0.82`-style confidence badges beside inferred labels.
@@ -339,10 +373,14 @@ impl Default for Settings {
             version: CONFIG_VERSION,
             search_engine: "duckduckgo".into(),
             custom_search_template: None,
-            home_url: "sem://home".into(),
+            home_url: "tbro://home".into(),
+            chat_model: "gpt-4o".into(),
+            chat_endpoint: "https://api.openai.com/v1/chat/completions".into(),
+            chat_system_prompt: String::new(),
             external_browser: "system".into(),
             theme: Theme::Dark,
             images: true,
+            mouse: true,
             bidi_reorder: true,
             show_confidence: true,
             layout: Layout::default(),
@@ -399,7 +437,7 @@ impl Settings {
         }
     }
 
-    /// Set a value by dotted key. Backs the `sem://settings` page and `:set`.
+    /// Set a value by dotted key. Backs the `tbro://settings` page and `:set`.
     ///
     /// Returns a human-readable error rather than a type error, because the caller is a
     /// form on screen.
@@ -415,15 +453,20 @@ impl Settings {
         match key {
             "search-engine" | "search_engine" => self.search_engine = v.to_string(),
             "custom-search-template" => {
-                self.custom_search_template =
-                    if v.is_empty() { None } else { Some(v.to_string()) };
+                self.custom_search_template = if v.is_empty() {
+                    None
+                } else {
+                    Some(v.to_string())
+                };
             }
             "home-url" | "home_url" => self.home_url = v.to_string(),
+            _ if self.set_chat(key, v) => {}
             "external-browser" | "external_browser" => self.external_browser = v.to_string(),
             "theme" => {
                 self.theme = Theme::parse(v).ok_or_else(|| format!("unknown theme {v:?}"))?;
             }
             "images" => self.images = parse_bool(v)?,
+            "mouse" => self.mouse = parse_bool(v)?,
             "bidi-reorder" => self.bidi_reorder = parse_bool(v)?,
             "show-confidence" => self.show_confidence = parse_bool(v)?,
             "javascript" => self.javascript = parse_bool(v)?,
@@ -434,58 +477,86 @@ impl Settings {
             "user-agent" | "user_agent" => {
                 self.user_agent = match v.to_ascii_lowercase().as_str() {
                     "desktop" | "default" => UserAgentMode::Desktop,
-                    "honest" | "sembrowse" => UserAgentMode::Honest,
+                    "honest" | "tbro" => UserAgentMode::Honest,
                     _ => UserAgentMode::Custom(v.to_string()),
                 };
             }
             "accept-language" => self.accept_language = v.to_string(),
             "ad-blocking" => self.privacy.ad_blocking = parse_bool(v)?,
+            "cosmetic-filtering" => self.privacy.cosmetic_filtering = parse_bool(v)?,
             "boilerplate-removal" => self.privacy.boilerplate_removal = parse_bool(v)?,
             "filter-list-updates" => self.privacy.filter_list_updates = parse_bool(v)?,
             "send-referer" => self.privacy.send_referer = parse_bool(v)?,
             "send-dnt" => self.privacy.send_dnt = parse_bool(v)?,
             "homograph-warnings" => self.privacy.homograph_warnings = parse_bool(v)?,
             "history-retention-days" => {
-                self.privacy.history_retention_days =
-                    v.parse().map_err(|_| format!("expected a number, got {v:?}"))?;
+                self.privacy.history_retention_days = v
+                    .parse()
+                    .map_err(|_| format!("expected a number, got {v:?}"))?;
             }
             "cache" => self.cache.enabled = parse_bool(v)?,
             "cache-max-bytes" => {
-                self.cache.max_bytes =
-                    v.parse().map_err(|_| format!("expected a number, got {v:?}"))?;
+                self.cache.max_bytes = v
+                    .parse()
+                    .map_err(|_| format!("expected a number, got {v:?}"))?;
             }
             "content-width" | "max-content-width" => {
-                self.layout.max_content_width =
-                    v.parse().map_err(|_| format!("expected a number, got {v:?}"))?;
+                self.layout.max_content_width = v
+                    .parse()
+                    .map_err(|_| format!("expected a number, got {v:?}"))?;
             }
             "content-percent" => {
-                self.layout.content_percent =
-                    v.parse().map_err(|_| format!("expected a number, got {v:?}"))?;
+                self.layout.content_percent = v
+                    .parse()
+                    .map_err(|_| format!("expected a number, got {v:?}"))?;
             }
             "inputs-percent" => {
-                self.layout.inputs_percent =
-                    v.parse().map_err(|_| format!("expected a number, got {v:?}"))?;
+                self.layout.inputs_percent = v
+                    .parse()
+                    .map_err(|_| format!("expected a number, got {v:?}"))?;
             }
             "max-image-rows" => {
-                self.layout.max_image_rows =
-                    v.parse().map_err(|_| format!("expected a number, got {v:?}"))?;
+                self.layout.max_image_rows = v
+                    .parse()
+                    .map_err(|_| format!("expected a number, got {v:?}"))?;
             }
             "download-dir" => {
-                self.download_dir = if v.is_empty() { None } else { Some(v.to_string()) };
+                self.download_dir = if v.is_empty() {
+                    None
+                } else {
+                    Some(v.to_string())
+                };
             }
             "max-tabs" => {
-                self.max_tabs = v.parse().map_err(|_| format!("expected a number, got {v:?}"))?;
+                self.max_tabs = v
+                    .parse()
+                    .map_err(|_| format!("expected a number, got {v:?}"))?;
             }
             "restore-session" => self.restore_session = parse_bool(v)?,
             "key-timeout-ms" => {
-                self.key_timeout_ms =
-                    v.parse().map_err(|_| format!("expected a number, got {v:?}"))?;
+                self.key_timeout_ms = v
+                    .parse()
+                    .map_err(|_| format!("expected a number, got {v:?}"))?;
             }
             "allow-prefix-timeout" => self.allow_prefix_timeout = parse_bool(v)?,
             other => return Err(format!("unknown setting {other:?}")),
         }
         self.sanitize();
         Ok(())
+    }
+
+    /// The chat keys, split out so [`Self::set`] stays inside the line budget.
+    ///
+    /// Returns whether the key was one of them, so the caller's match can fall through to
+    /// its "unknown setting" arm untouched.
+    fn set_chat(&mut self, key: &str, v: &str) -> bool {
+        match key {
+            "chat-model" | "chat_model" => self.chat_model = v.to_string(),
+            "chat-endpoint" | "chat_endpoint" => self.chat_endpoint = v.to_string(),
+            "chat-system-prompt" | "chat_system_prompt" => self.chat_system_prompt = v.to_string(),
+            _ => return false,
+        }
+        true
     }
 
     /// Read a value by dotted key, for the settings page's initial field values.
@@ -495,9 +566,13 @@ impl Settings {
             "search-engine" => self.search_engine.clone(),
             "custom-search-template" => self.custom_search_template.clone().unwrap_or_default(),
             "home-url" => self.home_url.clone(),
+            "chat-model" => self.chat_model.clone(),
+            "chat-endpoint" => self.chat_endpoint.clone(),
+            "chat-system-prompt" => self.chat_system_prompt.clone(),
             "external-browser" => self.external_browser.clone(),
             "theme" => self.theme.label().to_string(),
             "images" => self.images.to_string(),
+            "mouse" => self.mouse.to_string(),
             "bidi-reorder" => self.bidi_reorder.to_string(),
             "show-confidence" => self.show_confidence.to_string(),
             "javascript" => self.javascript.to_string(),
@@ -509,6 +584,7 @@ impl Settings {
             },
             "accept-language" => self.accept_language.clone(),
             "ad-blocking" => self.privacy.ad_blocking.to_string(),
+            "cosmetic-filtering" => self.privacy.cosmetic_filtering.to_string(),
             "boilerplate-removal" => self.privacy.boilerplate_removal.to_string(),
             "filter-list-updates" => self.privacy.filter_list_updates.to_string(),
             "send-referer" => self.privacy.send_referer.to_string(),
@@ -530,7 +606,7 @@ impl Settings {
         })
     }
 
-    /// Every settable key with a human label and a kind hint, so `sem://settings` can be
+    /// Every settable key with a human label and a kind hint, so `tbro://settings` can be
     /// built entirely from this list rather than hand-written markup.
     #[must_use]
     pub fn schema() -> &'static [SettingSpec] {
@@ -592,6 +668,27 @@ static SETTING_SCHEMA: &[SettingSpec] = &[
         group: "Browsing",
     },
     SettingSpec {
+        key: "chat-model",
+        label: "Chat model",
+        help: "Model asked for on tbro://chat, e.g. gpt-4o.",
+        kind: SettingKind::Text,
+        group: "Chat",
+    },
+    SettingSpec {
+        key: "chat-endpoint",
+        label: "Chat endpoint",
+        help: "Chat completions URL. Any service speaking OpenAI's format works.",
+        kind: SettingKind::Text,
+        group: "Chat",
+    },
+    SettingSpec {
+        key: "chat-system-prompt",
+        label: "Chat instructions",
+        help: "Standing instructions sent ahead of every conversation. Blank for none.",
+        kind: SettingKind::Text,
+        group: "Chat",
+    },
+    SettingSpec {
         key: "theme",
         label: "Theme",
         help: "Colour scheme. NO_COLOR always wins over this.",
@@ -602,6 +699,14 @@ static SETTING_SCHEMA: &[SettingSpec] = &[
         key: "images",
         label: "Show images",
         help: "Render images inline when the terminal supports a graphics protocol.",
+        kind: SettingKind::Bool,
+        group: "Display",
+    },
+    SettingSpec {
+        key: "mouse",
+        label: "Mouse",
+        help: "Click to follow links and pick fields, and scroll with the wheel. While \
+               this is on, your terminal's own text selection is disabled.",
         kind: SettingKind::Bool,
         group: "Display",
     },
@@ -651,6 +756,13 @@ static SETTING_SCHEMA: &[SettingSpec] = &[
         key: "ad-blocking",
         label: "Block ads and trackers",
         help: "Filter requests using EasyList and EasyPrivacy rules.",
+        kind: SettingKind::Bool,
+        group: "Privacy",
+    },
+    SettingSpec {
+        key: "cosmetic-filtering",
+        label: "Hide ad slots in the page",
+        help: "Remove the ad containers the markup still carries after the request was blocked.",
         kind: SettingKind::Bool,
         group: "Privacy",
     },
@@ -706,7 +818,7 @@ static SETTING_SCHEMA: &[SettingSpec] = &[
     SettingSpec {
         key: "user-agent",
         label: "User agent",
-        help: "\"desktop\" avoids blocks; \"honest\" identifies as SemBrowse.",
+        help: "\"desktop\" avoids blocks; \"honest\" identifies as tbro.",
         kind: SettingKind::Text,
         group: "Network",
     },
@@ -777,6 +889,16 @@ static SETTING_SCHEMA: &[SettingSpec] = &[
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -814,7 +936,10 @@ theme = "light"
     #[test]
     fn unknown_keys_do_not_break_parsing() {
         let s = Settings::from_toml("theme = \"dark\"\nfuture-option = 42\n");
-        assert!(s.is_ok(), "a newer config must not break an older binary: {s:?}");
+        assert!(
+            s.is_ok(),
+            "a newer config must not break an older binary: {s:?}"
+        );
     }
 
     #[test]
@@ -852,10 +977,17 @@ theme = "light"
     fn set_and_get_round_trip_for_every_schema_key() {
         let mut s = Settings::default();
         for spec in Settings::schema() {
-            let current = s.get(spec.key).unwrap_or_else(|| panic!("no getter for {}", spec.key));
+            let current = s
+                .get(spec.key)
+                .unwrap_or_else(|| panic!("no getter for {}", spec.key));
             s.set(spec.key, &current)
                 .unwrap_or_else(|e| panic!("setter for {} rejected its own value: {e}", spec.key));
-            assert_eq!(s.get(spec.key).as_deref(), Some(current.as_str()), "{}", spec.key);
+            assert_eq!(
+                s.get(spec.key).as_deref(),
+                Some(current.as_str()),
+                "{}",
+                spec.key
+            );
         }
     }
 
@@ -871,7 +1003,7 @@ theme = "light"
     #[test]
     fn user_agent_modes_resolve() {
         assert!(UserAgentMode::Desktop.resolve().contains("Mozilla"));
-        assert!(UserAgentMode::Honest.resolve().contains("SemBrowse"));
+        assert!(UserAgentMode::Honest.resolve().contains("tbro"));
         assert_eq!(UserAgentMode::Custom("x".into()).resolve(), "x");
     }
 

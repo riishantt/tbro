@@ -31,8 +31,27 @@
     clippy::cast_precision_loss,
     clippy::cast_sign_loss
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // lookup tables mapping schemes and statuses to behaviour
+    clippy::match_same_arms,
+)]
+#![allow(
+    // URL paths and cache filenames are case-sensitive by specification, so a
+    // case-insensitive comparison would be the bug
+    clippy::case_sensitive_file_extension_comparisons,
+    // keyword tables live beside the function that owns them
+    clippy::items_after_statements,
+    // byte-level parsing loops read better with short names
+    clippy::many_single_char_names,
+    // `CacheSettings` is a settings record
+    clippy::struct_excessive_bools,
+    // the adblock engine has no useful Debug and printing it would be noise
+    clippy::missing_fields_in_debug,
+)]
 
 pub mod cache;
+pub mod chat;
 pub mod cookies;
 pub mod download;
 pub mod fetch;
@@ -42,16 +61,18 @@ pub mod search;
 pub mod urls;
 
 pub use cache::{CacheEntry, CacheMode, HttpCache};
+pub use chat::{ChatBackend, ChatError, ChatTurn, Role as ChatRole};
 pub use cookies::{Cookie, CookieJar, CookieRejected, RequestContext, SameSite};
 pub use download::{sanitize_filename, Download, DownloadError, DownloadProgress};
 pub use fetch::{
     Cancel, FetchError, FetchRequest, FetchResponse, HttpClient, Method, Progress,
     StreamingResponse,
 };
-pub use filter::{ContentFilter, FilterVerdict, ResourceType};
+pub use filter::{ContentFilter, CosmeticRules, FilterVerdict, ResourceType};
 pub use mime::{decode, detect, ContentKind, ContentType, Decoded};
 pub use search::{SearchBackend, SearchError, SearchRegistry, SearchResult, TemplateBackend};
 pub use urls::{
-    check_external, check_fetchable, check_homograph, display_host, interpret_input,
-    normalize_for_key, HomographWarning, UrlPolicyError, UserInput,
+    check_external, check_fetchable, check_homograph, display_host, interpret_cli_arg,
+    interpret_input, normalize_for_key, path_to_file_url, HomographWarning, UrlPolicyError,
+    UserInput,
 };

@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  check:
+    name: fmt · clippy · test
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # Pinned MSRV. A bump is a deliberate change, not a surprise.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.82"
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Formatting
+        run: cargo fmt --all --check
+
+      # §33.4: clippy with pedantic enabled, warnings denied.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --workspace
+
+      # §9: the confusion matrix, with a CI-enforced minimum accuracy.
+      - name: Classification accuracy
+        run: cargo run -p xtask -- classify-report
+
+      # §24.2: a budget without a measurement method is untestable.
+      - name: Memory benchmark
+        if: runner.os != 'Windows'
+        run: cargo run -p xtask -- memory-bench
+
+  deny:
+    name: cargo-deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  fuzz:
+    name: fuzz (scheduled)
+    # §23.6: fuzzing runs on a schedule, not per-commit.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz
+      - run: cargo run -p xtask -- fuzz-corpus
+      # §23.6 names the six surfaces; `extract` and `document` cover the two that are a
+      # pipeline rather than a parser. The HTML targets get longer because html5ever is
+      # the slowest of them per execution.
+      - run: cargo fuzz run sanitizer -- -max_total_time=300
+      - run: cargo fuzz run url -- -max_total_time=300
+      - run: cargo fuzz run cookies -- -max_total_time=300
+      - run: cargo fuzz run pdf -- -max_total_time=300
+      - run: cargo fuzz run document -- -max_total_time=300
+      - run: cargo fuzz run html -- -max_total_time=600 -timeout=25 -rss_limit_mb=4096
+      - run: cargo fuzz run extract -- -max_total_time=600 -timeout=25 -rss_limit_mb=4096
+      - name: Keep the crashes
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/

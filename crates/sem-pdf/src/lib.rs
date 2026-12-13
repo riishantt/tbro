@@ -29,6 +29,13 @@
     clippy::cast_sign_loss,
     clippy::too_many_lines
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // strategy dispatch
+    clippy::match_same_arms,
+    // helpers live beside their use
+    clippy::items_after_statements,
+)]
 
 pub mod layout;
 
@@ -93,7 +100,10 @@ pub struct PdfOptions {
 
 impl Default for PdfOptions {
     fn default() -> Self {
-        Self { max_pages: 2_000, ocr: false }
+        Self {
+            max_pages: 2_000,
+            ocr: false,
+        }
     }
 }
 
@@ -105,13 +115,14 @@ impl Default for PdfOptions {
 pub fn parse_pdf(bytes: &[u8], url: Option<&Url>, opts: &PdfOptions) -> Result<Document, PdfError> {
     #[cfg(feature = "lopdf-backend")]
     {
-        Ok(backend::parse(bytes, url, opts))
+        Ok(backend::parse(bytes, url, *opts))
     }
     #[cfg(not(feature = "lopdf-backend"))]
     {
         let _ = (bytes, opts);
         let mut doc = unreadable_document(url, PdfStrategy::Unreadable);
-        doc.capabilities.note(NoteCode::Other, PdfError::Unsupported.to_string());
+        doc.capabilities
+            .note(NoteCode::Other, PdfError::Unsupported.to_string());
         Ok(doc)
     }
 }
@@ -122,9 +133,17 @@ fn unreadable_document(url: Option<&Url>, strategy: PdfStrategy) -> Document {
     let message = SafeText::sanitize(strategy.note());
     let status = Node::new(
         ids.node(),
-        NodeKind::Status { level: sem_core::StatusLevel::Warning, message },
+        NodeKind::Status {
+            level: sem_core::StatusLevel::Warning,
+            message,
+        },
     );
-    let root = Node::new(ids.node(), NodeKind::Article { children: vec![status] });
+    let root = Node::new(
+        ids.node(),
+        NodeKind::Article {
+            children: vec![status],
+        },
+    );
 
     let mut doc = Document::empty(SourceKind::Pdf);
     doc.url = url.cloned();
@@ -132,7 +151,9 @@ fn unreadable_document(url: Option<&Url>, strategy: PdfStrategy) -> Document {
     doc.pattern = PagePattern::Document;
     doc.title = url
         .and_then(|u| u.path_segments().and_then(std::iter::Iterator::last))
-        .map_or_else(SafeText::empty, |s| SafeText::sanitize(s).collapse_whitespace());
+        .map_or_else(SafeText::empty, |s| {
+            SafeText::sanitize(s).collapse_whitespace()
+        });
     doc.status = sem_core::PageStatus::UnsupportedContent;
     doc.capabilities.content_truncated = true;
     doc.capabilities.extraction_confidence = 0.0;
@@ -153,8 +174,8 @@ fn unreadable_document(url: Option<&Url>, strategy: PdfStrategy) -> Document {
 /// Assemble a document from extracted pages. Shared by every backend.
 #[must_use]
 pub fn build_document(
-    pages: Vec<layout::Page>,
-    meta: layout::PdfMeta,
+    pages: &[layout::Page],
+    meta: &layout::PdfMeta,
     strategy: PdfStrategy,
     url: Option<&Url>,
 ) -> Document {
@@ -162,9 +183,9 @@ pub fn build_document(
     let mut blocks: Vec<Node> = Vec::new();
     let mut outline: Vec<OutlineEntry> = Vec::new();
 
-    let heading_sizes = layout::heading_size_thresholds(&pages);
+    let heading_sizes = layout::heading_size_thresholds(pages);
 
-    for page in &pages {
+    for page in pages {
         // Page boundaries are soft markers, not hard breaks: they keep the reader oriented
         // without chopping a sentence that runs across a page.
         if page.number > 1 {
@@ -189,17 +210,25 @@ pub fn build_document(
                         });
                         Node::new(
                             id,
-                            NodeKind::Heading { level, spans: vec![Span::safe(safe)] },
+                            NodeKind::Heading {
+                                level,
+                                spans: vec![Span::safe(safe)],
+                            },
                         )
                     } else {
                         let style = if t.monospace {
-                            Style { code: true, ..Style::plain() }
+                            Style {
+                                code: true,
+                                ..Style::plain()
+                            }
                         } else {
                             Style::plain()
                         };
                         Node::new(
                             ids.node(),
-                            NodeKind::Paragraph { spans: vec![Span::styled(safe, style)] },
+                            NodeKind::Paragraph {
+                                spans: vec![Span::styled(safe, style)],
+                            },
                         )
                     };
                     blocks.push(node.with_meta(sem_core::NodeMetadata {
@@ -213,24 +242,56 @@ pub fn build_document(
                 layout::Block::Image(img) => {
                     // Placed *between* the text blocks it neighbours, so caption context
                     // survives (§7.2).
+                    let src = match &img.data {
+                        Some(data) => sem_core::ResourceRef::Inline {
+                            bytes: data.bytes.clone(),
+                            mime: data.mime.clone(),
+                        },
+                        // Naming the reason matters: "there is an image here that this
+                        // build cannot decode" is a different statement from "there is no
+                        // image", and only one of them is the reader's problem to solve.
+                        None => sem_core::ResourceRef::Unavailable {
+                            reason: SafeText::sanitize(
+                                "embedded PDF image — press O to view the original",
+                            ),
+                        },
+                    };
                     blocks.push(Node::new(
                         ids.node(),
                         NodeKind::Image {
-                            src: sem_core::ResourceRef::Unavailable {
-                                reason: SafeText::sanitize(
-                                    "embedded PDF image — press O to view the original",
-                                ),
-                            },
+                            src,
                             alt: SafeText::sanitize(format!("figure on page {}", page.number)),
-                            caption: img.caption.as_deref().map(|c| {
-                                SafeText::sanitize(c).collapse_whitespace()
-                            }),
+                            caption: img
+                                .caption
+                                .as_deref()
+                                .map(|c| SafeText::sanitize(c).collapse_whitespace()),
                             dims: Some((img.width, img.height)),
                         },
                     ));
                 }
             }
         }
+    }
+
+    // §7: a blank content pane is the one outcome forbidden outright, and the capability
+    // report is not a substitute — that is a line in the status bar, not an answer to
+    // "why is there nothing here?" in the place the reader is looking.
+    //
+    // The note also leads a scan that *did* yield page images: the Definition of Done asks
+    // for page images **with an honest status message**, because a picture of text is not
+    // text. Nothing in it can be searched, copied, or read aloud, and the reader has to be
+    // told that rather than left to discover it when `/` finds nothing.
+    if blocks.is_empty() || matches!(strategy, PdfStrategy::Scanned | PdfStrategy::Unreadable) {
+        blocks.insert(
+            0,
+            Node::new(
+                ids.node(),
+                NodeKind::Status {
+                    level: sem_core::StatusLevel::Warning,
+                    message: SafeText::sanitize(strategy.note()),
+                },
+            ),
+        );
     }
 
     let root = Node::new(ids.node(), NodeKind::Article { children: blocks });
@@ -251,12 +312,19 @@ pub fn build_document(
                 .map(|s| SafeText::sanitize(s).collapse_whitespace())
         })
         .unwrap_or_else(SafeText::empty);
-    doc.byline = meta.author.as_deref().map(|a| SafeText::sanitize(a).collapse_whitespace());
+    doc.byline = meta
+        .author
+        .as_deref()
+        .map(|a| SafeText::sanitize(a).collapse_whitespace());
     doc.published = meta.created.as_deref().map(SafeText::sanitize);
     doc.links = LinkIndex::default();
 
     // A PDF's own bookmarks beat headings derived from font sizes.
-    doc.outline = if meta.bookmarks.is_empty() { outline } else { meta.bookmarks.clone() };
+    doc.outline = if meta.bookmarks.is_empty() {
+        outline
+    } else {
+        meta.bookmarks.clone()
+    };
 
     doc.capabilities.note(
         match strategy {
@@ -283,7 +351,11 @@ pub fn build_document(
     if pages.len() as u32 >= 1 {
         doc.capabilities.note(
             NoteCode::Other,
-            format!("{} page{}", pages.len(), if pages.len() == 1 { "" } else { "s" }),
+            format!(
+                "{} page{}",
+                pages.len(),
+                if pages.len() == 1 { "" } else { "s" }
+            ),
         );
     }
     doc
@@ -303,7 +375,7 @@ mod backend {
     use sem_core::{Document, NoteCode};
     use url::Url;
 
-    pub fn parse(bytes: &[u8], url: Option<&Url>, opts: &PdfOptions) -> Document {
+    pub fn parse(bytes: &[u8], url: Option<&Url>, opts: PdfOptions) -> Document {
         let Ok(pdf) = lopdf::Document::load_mem(bytes) else {
             return unreadable_document(url, PdfStrategy::Unreadable);
         };
@@ -323,7 +395,9 @@ mod backend {
         let mut any_text = false;
         let mut extraction_failures = 0usize;
 
-        for (number, _) in page_ids.into_iter().take(opts.max_pages as usize) {
+        let mut page_refs = Vec::new();
+        for (number, id) in page_ids.into_iter().take(opts.max_pages as usize) {
+            page_refs.push((number, id));
             match pdf.extract_text(&[number]) {
                 Ok(text) if !text.trim().is_empty() => {
                     any_text = true;
@@ -337,6 +411,20 @@ mod backend {
             }
         }
 
+        // §7.2 and the Definition of Done: a scan falls back to its page images.
+        //
+        // Only when there is no text at all. `get_page_images` reports what a page's
+        // resources contain but not where on the page each one sits, and inserting an
+        // image at a guessed position into a page that *does* have prose would break the
+        // one rule this adapter cannot break: child order is reading order. With no text,
+        // the image is the page and the order is simply page order.
+        if !any_text {
+            for (page, (number, id)) in pages.iter_mut().zip(&page_refs) {
+                debug_assert_eq!(page.number, *number);
+                page.images = page_images(&pdf, *id);
+            }
+        }
+
         let strategy = if !any_text {
             PdfStrategy::Scanned
         } else if extraction_failures * 4 > total.max(1) {
@@ -347,7 +435,7 @@ mod backend {
             PdfStrategy::TextLayer
         };
 
-        let mut doc = build_document(pages, meta, strategy, url);
+        let mut doc = build_document(&pages, &meta, strategy, url);
         if total as u32 > opts.max_pages {
             doc.capabilities.content_truncated = true;
             doc.capabilities.note(
@@ -358,14 +446,184 @@ mod backend {
         doc
     }
 
+    /// The largest sample buffer worth rebuilding, in bytes.
+    ///
+    /// An uncompressed 600 dpi A4 scan is about 100 MB of samples. Rebuilding one would
+    /// mean holding it, a copy of it, and its decoded cells at once, for an image that
+    /// ends up twenty rows tall. JPEG scans have no such cost because they are handed
+    /// over untouched.
+    const MAX_REBUILT_SAMPLES: usize = 24 * 1024 * 1024;
+
+    /// The images a page's resources hold, in a form something can decode.
+    fn page_images(pdf: &lopdf::Document, page_id: lopdf::ObjectId) -> Vec<layout::ImageBlock> {
+        let Ok(found) = pdf.get_page_images(page_id) else {
+            return Vec::new();
+        };
+        found
+            .into_iter()
+            .filter_map(|img| {
+                let width = u32::try_from(img.width).ok()?;
+                let height = u32::try_from(img.height).ok()?;
+                if width == 0 || height == 0 {
+                    return None;
+                }
+                Some(layout::ImageBlock {
+                    x: 0.0,
+                    y: 0.0,
+                    width,
+                    height,
+                    caption: None,
+                    data: embedded_image(pdf, &img, width, height),
+                })
+            })
+            .collect()
+    }
+
+    /// Turn one PDF image `XObject` into bytes a decoder understands.
+    ///
+    /// Two cases are handled, and they are the two that matter. A `DCTDecode` stream is
+    /// already a JPEG file and is passed through untouched — which is what nearly every
+    /// scanner produces. Raw or Flate-compressed samples are wrapped in a BMP header,
+    /// because a header is cheaper and more exact than re-encoding. Everything else —
+    /// JPEG 2000, JBIG2, CCITT fax — returns `None`, and the reader is told the image is
+    /// there rather than shown a gap.
+    fn embedded_image(
+        pdf: &lopdf::Document,
+        img: &lopdf::xobject::PdfImage<'_>,
+        width: u32,
+        height: u32,
+    ) -> Option<layout::EmbeddedImage> {
+        let filters: Vec<&str> = img
+            .filters
+            .as_ref()
+            .map(|f| f.iter().map(String::as_str).collect())
+            .unwrap_or_default();
+
+        if filters.contains(&"DCTDecode") {
+            return Some(layout::EmbeddedImage {
+                mime: "image/jpeg".into(),
+                bytes: img.content.to_vec(),
+            });
+        }
+        // Anything that is not raw samples after decompression cannot be rebuilt here.
+        if filters.iter().any(|f| {
+            !matches!(
+                *f,
+                "FlateDecode" | "LZWDecode" | "ASCII85Decode" | "ASCIIHexDecode"
+            )
+        }) {
+            return None;
+        }
+        if img.bits_per_component != Some(8) {
+            return None;
+        }
+        let channels = match img.color_space.as_deref() {
+            Some("DeviceRGB") => 3,
+            Some("DeviceGray") => 1,
+            _ => return None,
+        };
+
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(channels)?;
+        if expected > MAX_REBUILT_SAMPLES {
+            return None;
+        }
+
+        let samples = if filters.is_empty() {
+            img.content.to_vec()
+        } else {
+            pdf.get_object(img.id)
+                .ok()?
+                .as_stream()
+                .ok()?
+                .decompressed_content()
+                .ok()?
+        };
+        if samples.len() < expected {
+            return None;
+        }
+
+        Some(layout::EmbeddedImage {
+            mime: "image/bmp".into(),
+            bytes: samples_to_bmp(&samples, width, height, channels),
+        })
+    }
+
+    /// Wrap 8-bit samples in a 24-bit uncompressed BMP.
+    ///
+    /// BMP rows run bottom-to-top and are padded to a multiple of four bytes, and its
+    /// channel order is BGR. Getting any of those three wrong produces an image that
+    /// decodes without complaint and looks wrong, which is why each has a test.
+    fn samples_to_bmp(samples: &[u8], width: u32, height: u32, channels: usize) -> Vec<u8> {
+        let row_bytes = (width as usize) * 3;
+        let padding = (4 - row_bytes % 4) % 4;
+        let stride = row_bytes + padding;
+        let pixel_bytes = stride * height as usize;
+        let header = 14 + 40;
+
+        let mut out = Vec::with_capacity(header + pixel_bytes);
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(
+            &u32::try_from(header + pixel_bytes)
+                .unwrap_or(u32::MAX)
+                .to_le_bytes(),
+        );
+        out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        out.extend_from_slice(&0u16.to_le_bytes()); // reserved
+        out.extend_from_slice(&u32::try_from(header).unwrap_or(54).to_le_bytes());
+
+        out.extend_from_slice(&40u32.to_le_bytes()); // BITMAPINFOHEADER
+        out.extend_from_slice(&i32::try_from(width).unwrap_or(i32::MAX).to_le_bytes());
+        out.extend_from_slice(&i32::try_from(height).unwrap_or(i32::MAX).to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes()); // planes
+        out.extend_from_slice(&24u16.to_le_bytes()); // bits per pixel
+        out.extend_from_slice(&0u32.to_le_bytes()); // BI_RGB, no compression
+        out.extend_from_slice(&u32::try_from(pixel_bytes).unwrap_or(0).to_le_bytes());
+        out.extend_from_slice(&2835i32.to_le_bytes()); // 72 dpi, horizontal
+        out.extend_from_slice(&2835i32.to_le_bytes()); // 72 dpi, vertical
+        out.extend_from_slice(&0u32.to_le_bytes()); // palette entries used
+        out.extend_from_slice(&0u32.to_le_bytes()); // palette entries required
+
+        for row in (0..height as usize).rev() {
+            let start = row * (width as usize) * channels;
+            for col in 0..width as usize {
+                let i = start + col * channels;
+                let (r, g, b) = match channels {
+                    1 => {
+                        let v = samples.get(i).copied().unwrap_or(0);
+                        (v, v, v)
+                    }
+                    _ => (
+                        samples.get(i).copied().unwrap_or(0),
+                        samples.get(i + 1).copied().unwrap_or(0),
+                        samples.get(i + 2).copied().unwrap_or(0),
+                    ),
+                };
+                out.extend_from_slice(&[b, g, r]);
+            }
+            out.extend(std::iter::repeat_n(0u8, padding));
+        }
+        out
+    }
+
     fn read_meta(pdf: &lopdf::Document) -> layout::PdfMeta {
         let mut meta = layout::PdfMeta::default();
-        let Ok(info_ref) = pdf.trailer.get(b"Info") else { return meta };
-        let Ok(info) = pdf.dereference(info_ref).map(|(_, o)| o) else { return meta };
-        let Ok(dict) = info.as_dict() else { return meta };
+        let Ok(info_ref) = pdf.trailer.get(b"Info") else {
+            return meta;
+        };
+        let Ok(info) = pdf.dereference(info_ref).map(|(_, o)| o) else {
+            return meta;
+        };
+        let Ok(dict) = info.as_dict() else {
+            return meta;
+        };
 
         let get = |key: &[u8]| -> Option<String> {
-            dict.get(key).ok().and_then(|v| v.as_str().ok()).map(|b| decode_pdf_string(b))
+            dict.get(key)
+                .ok()
+                .and_then(|v| v.as_str().ok())
+                .map(decode_pdf_string)
         };
         meta.title = get(b"Title").filter(|s| !s.trim().is_empty());
         meta.author = get(b"Author").filter(|s| !s.trim().is_empty());
@@ -373,7 +631,7 @@ mod backend {
         meta
     }
 
-    /// PDF strings are either PDFDocEncoding or UTF-16BE with a BOM.
+    /// PDF strings are either `PDFDocEncoding` or UTF-16BE with a BOM.
     fn decode_pdf_string(bytes: &[u8]) -> String {
         if bytes.starts_with(&[0xfe, 0xff]) {
             let units: Vec<u16> = bytes[2..]
@@ -385,10 +643,118 @@ mod backend {
             bytes.iter().map(|b| *b as char).collect()
         }
     }
+
+    #[cfg(test)]
+    mod bmp_tests {
+        use super::samples_to_bmp;
+
+        #[test]
+        fn a_bmp_header_says_what_it_holds() {
+            // 2x2 RGB: one row of red then one row of blue.
+            let samples = [255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255];
+            let bmp = samples_to_bmp(&samples, 2, 2, 3);
+
+            assert_eq!(&bmp[0..2], b"BM");
+            assert_eq!(
+                u32::from_le_bytes(bmp[2..6].try_into().unwrap()) as usize,
+                bmp.len()
+            );
+            assert_eq!(
+                u32::from_le_bytes(bmp[10..14].try_into().unwrap()),
+                54,
+                "pixel offset"
+            );
+            assert_eq!(
+                u32::from_le_bytes(bmp[14..18].try_into().unwrap()),
+                40,
+                "header size"
+            );
+            assert_eq!(
+                i32::from_le_bytes(bmp[18..22].try_into().unwrap()),
+                2,
+                "width"
+            );
+            assert_eq!(
+                i32::from_le_bytes(bmp[22..26].try_into().unwrap()),
+                2,
+                "height"
+            );
+            assert_eq!(
+                u16::from_le_bytes(bmp[28..30].try_into().unwrap()),
+                24,
+                "bits per pixel"
+            );
+            assert_eq!(
+                u32::from_le_bytes(bmp[30..34].try_into().unwrap()),
+                0,
+                "BI_RGB"
+            );
+        }
+
+        #[test]
+        fn rows_run_bottom_to_top_in_bgr() {
+            // Getting either wrong decodes cleanly and looks wrong, which is the worst
+            // kind of bug to have here.
+            let samples = [255, 0, 0, 255, 0, 0, 0, 0, 255, 0, 0, 255];
+            let bmp = samples_to_bmp(&samples, 2, 2, 3);
+            let pixels = &bmp[54..];
+
+            // Stride is 2*3 = 6, padded to 8. The first stored row is the image's *last*.
+            assert_eq!(
+                &pixels[0..6],
+                &[255, 0, 0, 255, 0, 0],
+                "blue row stored first, as BGR"
+            );
+            assert_eq!(
+                &pixels[8..14],
+                &[0, 0, 255, 0, 0, 255],
+                "red row second, as BGR"
+            );
+        }
+
+        #[test]
+        fn each_row_is_padded_to_four_bytes() {
+            // 3 pixels is 9 bytes, which must become 12.
+            let samples = [0u8; 9];
+            let bmp = samples_to_bmp(&samples, 3, 1, 3);
+            assert_eq!(bmp.len(), 54 + 12);
+            // A width that is already aligned gains nothing.
+            let aligned = samples_to_bmp(&[0u8; 12], 4, 1, 3);
+            assert_eq!(aligned.len(), 54 + 12);
+        }
+
+        #[test]
+        fn grey_samples_become_grey_pixels() {
+            let bmp = samples_to_bmp(&[0, 128, 255, 64], 4, 1, 1);
+            let pixels = &bmp[54..];
+            assert_eq!(
+                &pixels[0..12],
+                &[0, 0, 0, 128, 128, 128, 255, 255, 255, 64, 64, 64]
+            );
+        }
+
+        #[test]
+        fn short_sample_data_produces_black_rather_than_a_panic() {
+            // A truncated stream is a malformed PDF, not a crash.
+            let bmp = samples_to_bmp(&[255, 255, 255], 4, 1, 3);
+            assert_eq!(bmp.len(), 54 + 12);
+            assert_eq!(&bmp[54 + 3..54 + 12], &[0; 9]);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn url() -> Url {
@@ -408,7 +774,11 @@ mod tests {
             out.extend_from_slice(body);
         };
 
-        push_obj(&mut out, &mut offsets, b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+        push_obj(
+            &mut out,
+            &mut offsets,
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        );
         push_obj(
             &mut out,
             &mut offsets,
@@ -447,6 +817,140 @@ mod tests {
             .as_bytes(),
         );
         out
+    }
+
+    /// A one-page PDF whose only content is an image `XObject`, from a body you supply.
+    ///
+    /// Lets each encoding a scan can arrive in be exercised without checking a binary blob
+    /// into the repository for every one of them.
+    fn scanned_pdf(image_obj: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(b"%PDF-1.4\n");
+        let mut offsets = Vec::new();
+        let push = |out: &mut Vec<u8>, offsets: &mut Vec<usize>, body: &[u8]| {
+            offsets.push(out.len());
+            out.extend_from_slice(body);
+        };
+
+        push(
+            &mut out,
+            &mut offsets,
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n",
+        );
+        push(
+            &mut out,
+            &mut offsets,
+            b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        );
+        push(
+            &mut out,
+            &mut offsets,
+            b"3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+              /Resources << /XObject << /Im0 4 0 R >> >> /Contents 5 0 R >>\nendobj\n",
+        );
+        push(&mut out, &mut offsets, image_obj);
+        push(
+            &mut out,
+            &mut offsets,
+            b"5 0 obj\n<< /Length 30 >>\nstream\nq 612 0 0 792 0 0 cm /Im0 Do Q\nendstream\nendobj\n",
+        );
+
+        let xref_start = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n", offsets.len() + 1).as_bytes());
+        out.extend_from_slice(b"0000000000 65535 f \n");
+        for off in &offsets {
+            out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(
+            format!(
+                "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+                offsets.len() + 1,
+                xref_start
+            )
+            .as_bytes(),
+        );
+        out
+    }
+
+    fn images_of(doc: &Document) -> Vec<sem_core::ResourceRef> {
+        let mut found = Vec::new();
+        doc.root.walk(&mut |n| {
+            if let NodeKind::Image { src, .. } = &n.kind {
+                found.push(src.clone());
+            }
+        });
+        found
+    }
+
+    #[test]
+    fn a_scanned_pdf_hands_over_its_jpeg_untouched() {
+        // The Definition of Done asks a scan to fall back to page images, and essentially
+        // every scanner writes `DCTDecode` — which is a JPEG file already, so re-encoding
+        // it would lose quality for nothing.
+        // Assembled as bytes, not through `format!`: a JPEG starts `FF D8 FF E0`, and
+        // routing that through a lossy UTF-8 conversion would rewrite it into replacement
+        // characters and leave `/Length` describing a stream that is no longer there.
+        let jpeg: &[u8] = b"\xff\xd8\xff\xe0 not a real JPEG, but the adapter must not care";
+        let mut obj = format!(
+            "4 0 obj\n<< /Type /XObject /Subtype /Image /Width 1200 /Height 1600 \
+             /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\n\
+             stream\n",
+            jpeg.len()
+        )
+        .into_bytes();
+        obj.extend_from_slice(jpeg);
+        obj.extend_from_slice(b"\nendstream\nendobj\n");
+
+        let doc = parse_pdf(&scanned_pdf(&obj), Some(&url()), &PdfOptions::default()).unwrap();
+
+        let images = images_of(&doc);
+        assert_eq!(images.len(), 1, "the page image must reach the tree");
+        match &images[0] {
+            sem_core::ResourceRef::Inline { bytes, mime } => {
+                assert_eq!(mime, "image/jpeg");
+                assert_eq!(bytes, jpeg, "the JPEG must be passed through untouched");
+            }
+            other => panic!("expected inline JPEG bytes, got {other:?}"),
+        }
+
+        // And the reader is still told they are looking at a picture of text.
+        assert!(doc.capabilities.has(NoteCode::PdfScanned));
+        assert!(
+            doc.plain_text().contains("no text layer"),
+            "the pane must say so too: {:?}",
+            doc.plain_text()
+        );
+    }
+
+    #[test]
+    fn an_undecodable_scan_says_the_image_is_there() {
+        // JPEG 2000 is not something this build can decode. "There is an image here I
+        // cannot show you" and "there is no image" are different answers, and only the
+        // first one is true.
+        let obj = b"4 0 obj\n<< /Type /XObject /Subtype /Image /Width 100 /Height 100 \
+                    /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /JPXDecode /Length 4 >>\n\
+                    stream\nabcd\nendstream\nendobj\n";
+        let doc = parse_pdf(&scanned_pdf(obj), Some(&url()), &PdfOptions::default()).unwrap();
+
+        let images = images_of(&doc);
+        assert_eq!(images.len(), 1);
+        assert!(
+            matches!(&images[0], sem_core::ResourceRef::Unavailable { .. }),
+            "got {:?}",
+            images[0]
+        );
+    }
+
+    #[test]
+    fn a_page_image_is_never_guessed_into_a_page_that_has_text() {
+        // Reading order is the one thing this adapter cannot get wrong, and
+        // `get_page_images` reports what a page holds but not where any of it sits. A
+        // figure inserted at a guessed position is worse than a figure left out.
+        let doc = parse_pdf(&minimal_pdf(), Some(&url()), &PdfOptions::default()).unwrap();
+        assert!(
+            images_of(&doc).is_empty(),
+            "a text-layer PDF must not gain guessed image positions"
+        );
     }
 
     #[test]
@@ -496,7 +1000,10 @@ mod tests {
         ] {
             let doc = parse_pdf(bytes, Some(&url()), &PdfOptions::default()).unwrap();
             assert_eq!(doc.source, SourceKind::Pdf);
-            assert!(!doc.capabilities.notes.is_empty(), "must explain what went wrong");
+            assert!(
+                !doc.capabilities.notes.is_empty(),
+                "must explain what went wrong"
+            );
             assert!(doc.capabilities.extraction_confidence < 0.6);
         }
     }
@@ -517,13 +1024,18 @@ mod tests {
         ] {
             assert!(!s.note().is_empty());
         }
-        assert!(PdfStrategy::TextLayerSimplified.note().contains("press O") ||
-                PdfStrategy::TextLayerSimplified.note().contains("Press O"));
+        assert!(
+            PdfStrategy::TextLayerSimplified.note().contains("press O")
+                || PdfStrategy::TextLayerSimplified.note().contains("Press O")
+        );
     }
 
     #[test]
     fn page_limits_are_enforced() {
-        let opts = PdfOptions { max_pages: 1, ocr: false };
+        let opts = PdfOptions {
+            max_pages: 1,
+            ocr: false,
+        };
         let doc = parse_pdf(&minimal_pdf(), Some(&url()), &opts).unwrap();
         // One page, so nothing is truncated, but the option is wired through.
         assert!(doc.plain_text().len() < 100_000);

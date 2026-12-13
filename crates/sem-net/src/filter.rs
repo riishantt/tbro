@@ -5,8 +5,8 @@
 //! * A **built-in generic ruleset**, written for this project, covering the tracking and
 //!   advertising patterns that appear on nearly every commercial page. It ships in the
 //!   binary because it is ours to ship.
-//! * **Downloaded lists** (EasyList, EasyPrivacy) loaded from the filter directory. They
-//!   are *not* bundled: EasyList is dual GPLv3 / CC-BY-SA and embedding it in the binary
+//! * **Downloaded lists** (`EasyList`, `EasyPrivacy`) loaded from the filter directory. They
+//!   are *not* bundled: `EasyList` is dual GPLv3 / CC-BY-SA and embedding it in the binary
 //!   has licensing consequences (§32). They are fetched on first launch with the user's
 //!   consent, and `privacy.filter_list_updates` defaults to off until then.
 
@@ -15,6 +15,18 @@ use adblock::request::Request;
 use adblock::Engine;
 use std::path::Path;
 use url::Url;
+
+/// What the page should hide, on top of what was never fetched.
+///
+/// Blocking a request stops an ad from loading; it does not stop the empty frame, the
+/// "Advertisement" caption, and the sponsored-link block that the server already put in
+/// the HTML. In a browser with no JavaScript and no CSS, those are exactly what is left
+/// over, so element hiding is not a refinement of ad blocking here — it is most of it.
+#[derive(Debug, Default)]
+pub struct CosmeticRules {
+    /// CSS selectors for elements to remove.
+    pub hide: Vec<String>,
+}
 
 /// The verdict for one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,7 +41,11 @@ pub struct FilterVerdict {
 impl FilterVerdict {
     #[must_use]
     pub const fn allow() -> Self {
-        Self { blocked: false, rule: None, redirect: None }
+        Self {
+            blocked: false,
+            rule: None,
+            redirect: None,
+        }
     }
 }
 
@@ -85,13 +101,21 @@ impl ContentFilter {
     /// A filter that blocks nothing.
     #[must_use]
     pub fn disabled() -> Self {
-        Self { engine: None, enabled: false, rule_count: 0, source_names: Vec::new() }
+        Self {
+            engine: None,
+            enabled: false,
+            rule_count: 0,
+            source_names: Vec::new(),
+        }
     }
 
     /// Build from the built-in ruleset alone.
     #[must_use]
     pub fn builtin() -> Self {
-        Self::from_lists(&[("built-in", BUILTIN_RULES.to_string())])
+        Self::from_lists(&[(
+            "built-in",
+            format!("{BUILTIN_RULES}\n{BUILTIN_COSMETIC_RULES}"),
+        )])
     }
 
     /// Build from named rule lists.
@@ -101,8 +125,10 @@ impl ContentFilter {
         let mut count = 0;
         let mut names = Vec::new();
         for (name, text) in lists {
-            let non_comment =
-                text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('!')).count();
+            let non_comment = text
+                .lines()
+                .filter(|l| !l.trim().is_empty() && !l.starts_with('!'))
+                .count();
             if non_comment == 0 {
                 continue;
             }
@@ -129,17 +155,24 @@ impl ContentFilter {
     pub fn load(dir: &Path, include_builtin: bool) -> Self {
         let mut lists: Vec<(&str, String)> = Vec::new();
         if include_builtin {
-            lists.push(("built-in", BUILTIN_RULES.to_string()));
+            lists.push((
+                "built-in",
+                format!("{BUILTIN_RULES}\n{BUILTIN_COSMETIC_RULES}"),
+            ));
         }
         let mut downloaded: Vec<(String, String)> = Vec::new();
         if let Ok(entries) = std::fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().is_some_and(|e| e == "txt") {
+                if path
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("txt"))
+                {
                     if let Ok(text) = std::fs::read_to_string(&path) {
-                        let name = path
-                            .file_stem()
-                            .map_or_else(|| "list".to_string(), |s| s.to_string_lossy().into_owned());
+                        let name = path.file_stem().map_or_else(
+                            || "list".to_string(),
+                            |s| s.to_string_lossy().into_owned(),
+                        );
                         downloaded.push((name, text));
                     }
                 }
@@ -169,6 +202,34 @@ impl ContentFilter {
     #[must_use]
     pub fn sources(&self) -> &[String] {
         &self.source_names
+    }
+
+    /// Which elements should this page hide?
+    ///
+    /// Two kinds of rule contribute. Site-scoped ones (`example.com##.promo`) come from
+    /// the hostname alone. Generic ones (`##.ad-banner`) are far too numerous to return
+    /// wholesale, so the engine is asked only about the classes and ids the page actually
+    /// contains — which is why the caller has to parse the markup first and pass them in.
+    ///
+    /// Returns nothing when filtering is off, so the caller never has to check twice.
+    #[must_use]
+    pub fn cosmetic(&self, url: &Url, classes: &[String], ids: &[String]) -> CosmeticRules {
+        if !self.enabled {
+            return CosmeticRules::default();
+        }
+        let Some(engine) = &self.engine else {
+            return CosmeticRules::default();
+        };
+        let resources = engine.url_cosmetic_resources(url.as_str());
+        let mut hide: Vec<String> = resources.hide_selectors.iter().cloned().collect();
+        if !resources.generichide {
+            hide.extend(engine.hidden_class_id_selectors(classes, ids, &resources.exceptions));
+        }
+        // Deterministic order: two runs over the same page should report the same
+        // removals in the same order, or `:filter-report` becomes impossible to diff.
+        hide.sort_unstable();
+        hide.dedup();
+        CosmeticRules { hide }
     }
 
     /// Should this request be blocked?
@@ -210,7 +271,7 @@ impl Default for ContentFilter {
 /// beacon endpoints. Deliberately conservative — a false positive here means missing
 /// content, and §8 requires that every removal be recoverable.
 pub const BUILTIN_RULES: &str = r"
-! SemBrowse built-in generic filters.
+! tbro built-in generic filters.
 ! Structural advertising and tracking patterns only; no site-specific rules.
 ! Written for this project and shipped under the project's own licence.
 
@@ -318,8 +379,115 @@ pub const BUILTIN_RULES: &str = r"
 @@||unpkg.com^$stylesheet
 ";
 
+/// Generic element-hiding rules written for this project.
+///
+/// Blocking the request is only half the job. The ad slot, its "ADVERTISEMENT" label,
+/// the sticky newsletter bar and the sponsored-content rail are all in the HTML the
+/// server sent, and with no CSS and no JavaScript they render as ordinary text in the
+/// middle of the article. Without these the page still *reads* like an ad-supported
+/// page even when not one advertising request was allowed out.
+///
+/// Same discipline as [`BUILTIN_RULES`]: structural patterns only, no site is named, and
+/// everything removed is listed in `:filter-report` and restorable with "show
+/// everything". They are written in the standard `##selector` syntax so a downloaded
+/// list adds to them rather than competing with them.
+pub const BUILTIN_COSMETIC_RULES: &str = r#"
+! tbro built-in generic element-hiding rules.
+! Structural advertising patterns only; no site-specific rules.
+
+! --- ad slots by class or id ---
+##.ad-banner
+##.ad-container
+##.ad-wrapper
+##.ad-placeholder
+##.ad-label
+##.ad-leaderboard
+##.ad-rail
+##.ad-sidebar
+##.ad-inline
+##.advertisement
+##.advertising
+##.sponsored-post
+##.sponsored-link
+##.sponsored-links
+##.sponsor-box
+##.partner-content
+##.paid-content
+##.promoted-content
+##.native-ad
+##.house-ad
+##.dfp-ad
+##.adsense
+##.adsbygoogle
+##.google-auto-placed
+##.leaderboard-ad
+##.billboard-ad
+##.skyscraper
+##.interstitial-ad
+##.preroll
+##.takeover
+##[id^="google_ads_"]
+##[id^="div-gpt-ad"]
+##[id^="gpt-ad"]
+##[id^="ad-slot"]
+##[id^="ad_slot"]
+##[id^="adunit"]
+##[id^="ad-unit"]
+##[id^="banner-ad"]
+##[id^="taboola-"]
+##[id^="outbrain_widget"]
+##[class^="ad-slot"]
+##[class^="adunit"]
+##[class^="OUTBRAIN"]
+##[data-ad-slot]
+##[data-ad-client]
+##[data-google-query-id]
+##[aria-label="Advertisement"]
+##[aria-label="advertisement"]
+
+! --- recirculation and content marketing ---
+##.taboola
+##.trc_related_container
+##.outbrain
+##.ob-widget
+##.mgid-widget
+##.zergnet
+##.revcontent
+##.content-recommendations
+##.recommended-for-you
+##.around-the-web
+##.from-our-partners
+##.you-may-also-like
+
+! --- interruptions that read as text when the CSS is gone ---
+##.newsletter-signup
+##.newsletter-banner
+##.subscribe-banner
+##.subscription-prompt
+##.paywall-prompt
+##.app-download-banner
+##.smart-banner
+##.push-notification-prompt
+##.social-follow-bar
+##.share-bar
+##.cookie-consent
+##.cookie-banner
+##.gdpr-banner
+##.consent-banner
+"#;
+
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn u(s: &str) -> Url {
@@ -366,7 +534,8 @@ mod tests {
             "https://example.test/style.css",
         ] {
             assert!(
-                !f.check(&u(url), Some(&u("https://news.test/")), ResourceType::Image).blocked,
+                !f.check(&u(url), Some(&u("https://news.test/")), ResourceType::Image)
+                    .blocked,
                 "{url} should not be blocked"
             );
         }
@@ -376,40 +545,92 @@ mod tests {
     fn never_blocks_the_top_level_document() {
         // Blocking the page the user asked for would leave them with nothing to do.
         let f = ContentFilter::builtin();
-        let v = f.check(&u("https://doubleclick.net/some/page"), None, ResourceType::Document);
+        let v = f.check(
+            &u("https://doubleclick.net/some/page"),
+            None,
+            ResourceType::Document,
+        );
         assert!(!v.blocked);
     }
 
     #[test]
     fn disabled_filter_allows_everything() {
         let f = ContentFilter::disabled();
-        assert!(!f.check(
-            &u("https://www.google-analytics.com/analytics.js"),
-            Some(&u("https://news.test/")),
-            ResourceType::Script
-        )
-        .blocked);
+        assert!(
+            !f.check(
+                &u("https://www.google-analytics.com/analytics.js"),
+                Some(&u("https://news.test/")),
+                ResourceType::Script
+            )
+            .blocked
+        );
     }
 
     #[test]
     fn toggling_off_stops_blocking() {
         let mut f = ContentFilter::builtin();
         f.set_enabled(false);
-        assert!(!f.check(
-            &u("https://www.google-analytics.com/analytics.js"),
-            Some(&u("https://news.test/")),
-            ResourceType::Script
-        )
-        .blocked);
+        assert!(
+            !f.check(
+                &u("https://www.google-analytics.com/analytics.js"),
+                Some(&u("https://news.test/")),
+                ResourceType::Script
+            )
+            .blocked
+        );
     }
 
     #[test]
     fn empty_list_directory_falls_back_to_builtin() {
-        let dir = std::env::temp_dir().join("sembrowse-empty-filters-test");
+        let dir = std::env::temp_dir().join("tbro-empty-filters-test");
         let _ = std::fs::create_dir_all(&dir);
         let f = ContentFilter::load(&dir, true);
         assert!(f.is_enabled());
         assert!(f.sources().contains(&"built-in".to_string()));
+    }
+
+    #[test]
+    fn cosmetic_rules_cover_the_ad_slots_left_in_the_markup() {
+        let f = ContentFilter::builtin();
+        let page = u("https://news.test/article");
+        let hide = f
+            .cosmetic(
+                &page,
+                &["ad-banner".to_string(), "article-body".to_string()],
+                &["div-gpt-ad-12345".to_string()],
+            )
+            .hide;
+        assert!(hide.iter().any(|s| s == ".ad-banner"), "{hide:?}");
+        // Attribute rules are generic-misc and come back for every page.
+        assert!(hide.iter().any(|s| s == "[data-ad-slot]"), "{hide:?}");
+        // Nothing is offered for a class the page has that no rule mentions.
+        assert!(!hide.iter().any(|s| s.contains("article-body")), "{hide:?}");
+    }
+
+    #[test]
+    fn a_disabled_filter_hides_nothing() {
+        let f = ContentFilter::disabled();
+        assert!(f
+            .cosmetic(&u("https://news.test/"), &["ad-banner".to_string()], &[])
+            .hide
+            .is_empty());
+        let mut f = ContentFilter::builtin();
+        f.set_enabled(false);
+        assert!(f
+            .cosmetic(&u("https://news.test/"), &["ad-banner".to_string()], &[])
+            .hide
+            .is_empty());
+    }
+
+    #[test]
+    fn cosmetic_output_is_stable_between_runs() {
+        // `:filter-report` is only useful if two loads of the same page agree.
+        let f = ContentFilter::builtin();
+        let classes = ["ad-banner".to_string(), "taboola".to_string()];
+        let a = f.cosmetic(&u("https://news.test/"), &classes, &[]).hide;
+        let b = f.cosmetic(&u("https://news.test/"), &classes, &[]).hide;
+        assert_eq!(a, b);
+        assert!(a.windows(2).all(|w| w[0] <= w[1]), "should be sorted");
     }
 
     #[test]

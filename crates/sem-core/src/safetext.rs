@@ -352,7 +352,10 @@ fn scrub(input: &str) -> (String, SanitizeReport) {
             '\u{85}' | '\u{2028}' | '\u{2029}' => out.push('\n'),
 
             // ---- remaining controls ----------------------------------------
-            c if (c as u32) < 0x20 || c == '\u{7f}' || ((c as u32) >= 0x80 && (c as u32) <= 0x9f) => {
+            c if (c as u32) < 0x20
+                || c == '\u{7f}'
+                || ((c as u32) >= 0x80 && (c as u32) <= 0x9f) =>
+            {
                 let _ = BEL;
                 rep.controls += 1;
             }
@@ -407,11 +410,9 @@ fn consume_string_terminated(chars: &mut std::iter::Peekable<std::str::Chars<'_>
         }
         match c {
             BEL | C1_ST => return,
-            ESC => {
-                if chars.peek() == Some(&'\\') {
-                    chars.next();
-                    return;
-                }
+            ESC if chars.peek() == Some(&'\\') => {
+                chars.next();
+                return;
             }
             _ => {}
         }
@@ -429,6 +430,16 @@ fn nfc(s: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]

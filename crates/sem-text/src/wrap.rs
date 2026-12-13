@@ -67,12 +67,20 @@ pub struct WrapOptions {
 impl WrapOptions {
     #[must_use]
     pub const fn new(width: usize) -> Self {
-        Self { width, first_indent: 0, hanging_indent: 0 }
+        Self {
+            width,
+            first_indent: 0,
+            hanging_indent: 0,
+        }
     }
 
     #[must_use]
     pub const fn indented(width: usize, first: usize, hanging: usize) -> Self {
-        Self { width, first_indent: first, hanging_indent: hanging }
+        Self {
+            width,
+            first_indent: first,
+            hanging_indent: hanging,
+        }
     }
 }
 
@@ -151,7 +159,10 @@ pub fn wrap_spans(spans: &[Span], opts: WrapOptions) -> Vec<WrappedLine> {
 #[must_use]
 pub fn wrap_str(text: &str, width: usize) -> Vec<String> {
     let spans = vec![Span::text(text)];
-    wrap_spans(&spans, WrapOptions::new(width)).iter().map(WrappedLine::plain_text).collect()
+    wrap_spans(&spans, WrapOptions::new(width))
+        .iter()
+        .map(WrappedLine::plain_text)
+        .collect()
 }
 
 /// Split on explicit newlines, which are mandatory breaks the wrapper must honour.
@@ -177,12 +188,18 @@ fn wrap_range(
 ) {
     let slice = &flat.text[start..end];
     if slice.is_empty() {
-        out.push(WrappedLine { spans: Vec::new(), indent: 0, width: 0 });
+        out.push(WrappedLine {
+            spans: Vec::new(),
+            indent: 0,
+            width: 0,
+        });
         return;
     }
 
     // Break opportunities from UAX #14, as byte offsets relative to `slice`.
-    let mut breaks: Vec<usize> = LineBreakIterator::new(slice).map(|(pos, _hard)| pos).collect();
+    let mut breaks: Vec<usize> = LineBreakIterator::new(slice)
+        .map(|(pos, _hard)| pos)
+        .collect();
     if breaks.last() != Some(&slice.len()) {
         breaks.push(slice.len());
     }
@@ -194,20 +211,33 @@ fn wrap_range(
     let mut first = true;
 
     let avail = |first: bool| -> usize {
-        let indent = if first { opts.first_indent } else { opts.hanging_indent };
+        let indent = if first {
+            opts.first_indent
+        } else {
+            opts.hanging_indent
+        };
         opts.width.saturating_sub(indent).max(1)
     };
 
-    let flush = |line_start: usize, line_end: usize, first: &mut bool, out: &mut Vec<WrappedLine>| {
-        let trimmed_end = trim_end_index(&flat.text[start + line_start..start + line_end])
-            + start
-            + line_start;
-        let indent = if *first { opts.first_indent } else { opts.hanging_indent };
-        let spans = flat.slice(start + line_start, trimmed_end);
-        let w: usize = spans.iter().map(LineSpan::width).sum();
-        out.push(WrappedLine { spans, indent, width: w + indent });
-        *first = false;
-    };
+    let flush =
+        |line_start: usize, line_end: usize, first: &mut bool, out: &mut Vec<WrappedLine>| {
+            let trimmed_end = trim_end_index(&flat.text[start + line_start..start + line_end])
+                + start
+                + line_start;
+            let indent = if *first {
+                opts.first_indent
+            } else {
+                opts.hanging_indent
+            };
+            let spans = flat.slice(start + line_start, trimmed_end);
+            let w: usize = spans.iter().map(LineSpan::width).sum();
+            out.push(WrappedLine {
+                spans,
+                indent,
+                width: w + indent,
+            });
+            *first = false;
+        };
 
     for &brk in &breaks {
         let seg = &slice[seg_start..brk];
@@ -287,7 +317,14 @@ pub fn preformatted_lines(text: &str) -> Vec<WrappedLine> {
             let st = SafeText::sanitize(line);
             let w = display_width(st.as_str());
             WrappedLine {
-                spans: vec![LineSpan { text: st, style: Style { code: true, ..Style::plain() }, link: None }],
+                spans: vec![LineSpan {
+                    text: st,
+                    style: Style {
+                        code: true,
+                        ..Style::plain()
+                    },
+                    link: None,
+                }],
                 indent: 0,
                 width: w,
             }
@@ -297,6 +334,16 @@ pub fn preformatted_lines(text: &str) -> Vec<WrappedLine> {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn plain(lines: &[WrappedLine]) -> Vec<String> {
@@ -320,7 +367,11 @@ mod tests {
         let out = wrap_str(text, 10);
         assert!(out.len() > 1, "CJK must wrap without spaces");
         for l in &out {
-            assert!(display_width(l) <= 10, "{l:?} is {} cells", display_width(l));
+            assert!(
+                display_width(l) <= 10,
+                "{l:?} is {} cells",
+                display_width(l)
+            );
         }
         // Nothing lost.
         assert_eq!(out.join(""), text);
@@ -376,7 +427,10 @@ mod tests {
 
     #[test]
     fn styles_survive_wrapping() {
-        let bold = Style { bold: true, ..Style::plain() };
+        let bold = Style {
+            bold: true,
+            ..Style::plain()
+        };
         let spans = vec![
             Span::text("plain text here and "),
             Span::styled(SafeText::sanitize("bold text there"), bold),
@@ -387,7 +441,11 @@ mod tests {
         assert!(any_bold && any_plain);
         // And no text is lost.
         assert_eq!(
-            plain(&out).join(" ").split_whitespace().collect::<Vec<_>>().join(" "),
+            plain(&out)
+                .join(" ")
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
             "plain text here and bold text there"
         );
     }
@@ -400,7 +458,10 @@ mod tests {
             Span::text(" for more"),
         ];
         let out = wrap_spans(&spans, WrapOptions::new(12));
-        assert!(out.iter().flat_map(|l| &l.spans).any(|s| s.link == Some(LinkId(7))));
+        assert!(out
+            .iter()
+            .flat_map(|l| &l.spans)
+            .any(|s| s.link == Some(LinkId(7))));
     }
 
     #[test]

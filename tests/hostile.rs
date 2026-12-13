@@ -51,12 +51,20 @@ fn a_hundred_thousand_node_dom_is_bounded_and_reported() {
         parse_html(&html, &settings)
     });
 
-    assert!(doc.capabilities.content_truncated, "truncation must be reported, not hidden");
     assert!(
-        doc.capabilities.has(NoteCode::DomLimitHit) || doc.capabilities.has(NoteCode::ResponseTruncated),
+        doc.capabilities.content_truncated,
+        "truncation must be reported, not hidden"
+    );
+    assert!(
+        doc.capabilities.has(NoteCode::DomLimitHit)
+            || doc.capabilities.has(NoteCode::ResponseTruncated),
         "the user must be told the page was cut short"
     );
-    assert!(doc.node_count() <= 25_000, "the tree grew past its budget: {}", doc.node_count());
+    assert!(
+        doc.node_count() <= 25_000,
+        "the tree grew past its budget: {}",
+        doc.node_count()
+    );
 }
 
 #[test]
@@ -73,7 +81,10 @@ fn four_thousand_deep_nesting_ends_gracefully() {
         parse_html(&html, &Settings::default())
     });
 
-    assert!(doc.capabilities.content_truncated, "truncation must be reported");
+    assert!(
+        doc.capabilities.content_truncated,
+        "truncation must be reported"
+    );
     assert!(
         doc.capabilities.has(NoteCode::DepthLimitHit)
             || doc.capabilities.has(NoteCode::DomLimitHit)
@@ -110,7 +121,10 @@ fn deeply_nested_inline_markup_ends_gracefully() {
         );
         parse_html(&html, &Settings::default())
     });
-    assert!(doc.plain_text().contains("deep inline"), "600 levels is within the default guard");
+    assert!(
+        doc.plain_text().contains("deep inline"),
+        "600 levels is within the default guard"
+    );
 }
 
 #[test]
@@ -172,7 +186,10 @@ fn ansi_in_every_text_node_is_neutralised_at_scale() {
     assert!(!text.contains('\u{1b}'));
     assert!(!text.contains('\u{7}'));
     assert!(!text.contains('\u{202e}'));
-    assert!(doc.capabilities.sanitize.total() > 1_000, "every removal must be counted");
+    assert!(
+        doc.capabilities.sanitize.total() > 1_000,
+        "every removal must be counted"
+    );
 }
 
 #[test]
@@ -180,7 +197,10 @@ fn an_escape_sequence_split_across_elements_cannot_reassemble() {
     // The sanitizer runs per text node, so an attacker might try to split `ESC[31m` across
     // two elements. The pieces are sanitized independently and the ESC never survives, so
     // there is nothing left to reassemble.
-    let doc = parse_html("<body><p><b>\u{1b}</b><i>[31m</i>red</p></body>", &Settings::default());
+    let doc = parse_html(
+        "<body><p><b>\u{1b}</b><i>[31m</i>red</p></body>",
+        &Settings::default(),
+    );
     assert!(!doc.plain_text().contains('\u{1b}'));
 }
 
@@ -240,12 +260,19 @@ fn malformed_image_data_never_panics() {
 fn a_malformed_pdf_xref_table_produces_an_honest_document() {
     let bytes = b"%PDF-1.7\nxref\n0 99999999\n0000000000 65535 f \ntrailer\n<< /Size 99999999 /Root 1 0 R >>\nstartxref\n999999999\n%%EOF";
     let doc = within(Duration::from_secs(20), move || {
-        sem_pdf::parse_pdf(bytes, Url::parse("https://hostile.test/x.pdf").ok().as_ref(), &sem_pdf::PdfOptions::default())
-            .expect("a bad PDF is a document that says so, not an error")
+        sem_pdf::parse_pdf(
+            bytes,
+            Url::parse("https://hostile.test/x.pdf").ok().as_ref(),
+            &sem_pdf::PdfOptions::default(),
+        )
+        .expect("a bad PDF is a document that says so, not an error")
     });
 
     assert_eq!(doc.source, sem_core::SourceKind::Pdf);
-    assert!(!doc.capabilities.notes.is_empty(), "the failure must be explained");
+    assert!(
+        !doc.capabilities.notes.is_empty(),
+        "the failure must be explained"
+    );
     assert!(doc.capabilities.extraction_confidence < 0.6);
 }
 
@@ -269,7 +296,10 @@ fn a_punycode_homograph_domain_is_flagged() {
     // "аpple.com" with a Cyrillic а.
     let url = Url::parse("https://xn--pple-43d.com/").unwrap();
     let warning = sem_net::check_homograph(&url).expect("a lookalike domain must be flagged");
-    assert!(warning.message().contains("xn--"), "the real address must be shown");
+    assert!(
+        warning.message().contains("xn--"),
+        "the real address must be shown"
+    );
     assert_eq!(warning.punycode, "xn--pple-43d.com");
 
     // And an ordinary domain is not flagged, or the warning would be noise.
@@ -283,14 +313,31 @@ fn a_homograph_link_inside_a_page_is_flagged_and_ranked_down() {
            <a href="https://example.test/real">the real page</a>.</p></main>"#,
         &Settings::default(),
     );
-    let flagged = doc.links.all().iter().find(|l| l.homograph_warning).expect("flagged link");
-    let normal = doc.links.all().iter().find(|l| !l.homograph_warning).expect("normal link");
-    assert!(normal.score > flagged.score, "a lookalike must not outrank a real link");
+    let flagged = doc
+        .links
+        .all()
+        .iter()
+        .find(|l| l.homograph_warning)
+        .expect("flagged link");
+    let normal = doc
+        .links
+        .all()
+        .iter()
+        .find(|l| !l.homograph_warning)
+        .expect("normal link");
+    assert!(
+        normal.score > flagged.score,
+        "a lookalike must not outrank a real link"
+    );
 }
 
 #[test]
 fn dangerous_schemes_are_refused_at_every_boundary() {
-    for s in ["javascript:alert(1)", "data:text/html,<script>x</script>", "file:///etc/passwd"] {
+    for s in [
+        "javascript:alert(1)",
+        "data:text/html,<script>x</script>",
+        "file:///etc/passwd",
+    ] {
         let url = Url::parse(s).unwrap();
         assert!(
             sem_net::check_external(&url).is_err(),
@@ -307,9 +354,15 @@ fn redirect_limits_are_configured_with_a_real_number() {
     // reachable assertion here is that the guard exists and is bounded.
     let limits = Limits::default();
     assert_eq!(limits.max_redirects, 10);
-    let mut absurd = Limits { max_redirects: 250, ..limits };
+    let mut absurd = Limits {
+        max_redirects: 250,
+        ..limits
+    };
     absurd.sanitize();
-    assert!(absurd.max_redirects <= 50, "a user cannot disable the guard");
+    assert!(
+        absurd.max_redirects <= 50,
+        "a user cannot disable the guard"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -354,12 +407,17 @@ fn a_form_with_thousands_of_fields_is_bounded() {
 #[test]
 fn a_page_with_a_hundred_thousand_links_is_capped() {
     let doc = within(Duration::from_secs(60), || {
-        let links: String = (0..30_000).map(|i| format!("<a href='/l/{i}'>link {i}</a>")).collect();
+        let links: String = (0..30_000)
+            .map(|i| format!("<a href='/l/{i}'>link {i}</a>"))
+            .collect();
         let mut settings = Settings::default();
         settings.limits.max_links = 2_000;
         parse_html(&format!("<body><main>{links}</main></body>"), &settings)
     });
-    assert!(doc.links.len() <= 2_000, "link extraction must respect its cap");
+    assert!(
+        doc.links.len() <= 2_000,
+        "link extraction must respect its cap"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -420,8 +478,10 @@ fn every_hostile_case_still_produces_something_renderable() {
         direction: sem_core::Direction::Ltr,
         bidi: true,
         show_all: false,
+        image_width: 80,
         max_image_rows: 20,
         images: false,
+        cell_px: sem_ui::render::DEFAULT_CELL_PX,
     };
     let rows = cache.layout(&doc, &opts);
     let text: String = rows.iter().map(|r| r.line.plain_text()).collect();

@@ -19,13 +19,12 @@ use url::Url;
 /// this is the function that actually spawns a process, and a defence that lives only at
 /// the call site is one refactor away from being gone.
 pub fn open_external(url: &Url, browser_setting: &str) -> Result<()> {
-    sem_net::check_external(url)
-        .with_context(|| format!("refusing to open {url} externally"))?;
+    sem_net::check_external(url).with_context(|| format!("refusing to open {url} externally"))?;
 
     // Belt and braces: a URL containing a control character never reaches argv.
     let s = url.as_str();
     anyhow::ensure!(
-        !s.chars().any(|c| c.is_control()),
+        !s.chars().any(char::is_control),
         "refusing to open a URL containing control characters"
     );
 
@@ -83,7 +82,10 @@ fn os_open_command() -> Command {
 
 /// Spawn without inheriting the terminal, so the child cannot scribble on our TUI.
 fn spawn_detached(mut cmd: Command) -> std::io::Result<()> {
-    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
     Ok(())
 }
 
@@ -114,7 +116,9 @@ pub fn yank(text: &str) -> Result<&'static str> {
             .spawn()
             .context("could not run a clipboard helper")?;
         if let Some(stdin) = child.stdin.as_mut() {
-            stdin.write_all(payload.as_bytes()).context("could not write to the clipboard")?;
+            stdin
+                .write_all(payload.as_bytes())
+                .context("could not write to the clipboard")?;
         }
         let _ = child.wait();
         return Ok("clipboard");
@@ -135,14 +139,22 @@ fn write_osc52(text: &str) -> std::io::Result<()> {
     out.flush()
 }
 
+#[allow(
+    // On macOS this arm always succeeds; the other platform arm genuinely may not.
+    clippy::unnecessary_wraps
+)]
 fn local_clipboard_helper() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        return Some("pbcopy".into());
+        Some("pbcopy".into())
     }
     #[cfg(not(target_os = "macos"))]
     {
-        for candidate in ["wl-copy", "xclip -selection clipboard", "xsel --clipboard --input"] {
+        for candidate in [
+            "wl-copy",
+            "xclip -selection clipboard",
+            "xsel --clipboard --input",
+        ] {
             let program = candidate.split_whitespace().next().unwrap_or(candidate);
             if which(program) {
                 return Some(candidate.to_string());
@@ -155,9 +167,7 @@ fn local_clipboard_helper() -> Option<String> {
 #[cfg(not(target_os = "macos"))]
 fn which(program: &str) -> bool {
     std::env::var_os("PATH")
-        .map(|paths| {
-            std::env::split_paths(&paths).any(|dir| dir.join(program).is_file())
-        })
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
         .unwrap_or(false)
 }
 
@@ -186,7 +196,9 @@ pub fn pipe(command: &str, text: &str) -> Result<String> {
         let _ = stdin.write_all(text.as_bytes());
     }
 
-    let out = child.wait_with_output().context("the command did not finish")?;
+    let out = child
+        .wait_with_output()
+        .context("the command did not finish")?;
     let mut result = String::from_utf8_lossy(&out.stdout).into_owned();
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
@@ -222,7 +234,7 @@ pub fn open_in_editor(text: &str, suffix: &str) -> Result<String> {
         .unwrap_or_else(|_| default_editor().to_string());
 
     let dir = std::env::temp_dir();
-    let path = dir.join(format!("sembrowse-{}.{suffix}", std::process::id()));
+    let path = dir.join(format!("tbro-{}.{suffix}", std::process::id()));
     std::fs::write(&path, text).context("could not write the temporary file")?;
 
     let mut parts = editor.split_whitespace();
@@ -233,11 +245,16 @@ pub fn open_in_editor(text: &str, suffix: &str) -> Result<String> {
     }
     cmd.arg(&path);
 
-    let status = cmd.status().with_context(|| format!("could not run {program}"))?;
+    let status = cmd
+        .status()
+        .with_context(|| format!("could not run {program}"))?;
     let edited = std::fs::read_to_string(&path).unwrap_or_else(|_| text.to_string());
     let _ = std::fs::remove_file(&path);
 
-    anyhow::ensure!(status.success() || status.code().is_none(), "{program} exited with an error");
+    anyhow::ensure!(
+        status.success() || status.code().is_none(),
+        "{program} exited with an error"
+    );
     Ok(edited)
 }
 
@@ -266,7 +283,7 @@ pub fn install_panic_hook() {
             crossterm::event::DisableMouseCapture,
         );
         eprintln!();
-        eprintln!("sembrowse crashed. The terminal has been restored.");
+        eprintln!("tbro crashed. The terminal has been restored.");
         eprintln!("This is a bug; the details below would help fix it.");
         eprintln!();
         previous(info);
@@ -284,23 +301,40 @@ pub fn download_dir(paths: &sem_config::Paths, settings: &sem_config::Settings) 
 #[must_use]
 pub fn is_within(dir: &Path, candidate: &Path) -> bool {
     let dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
-    let candidate = candidate
-        .parent()
-        .map(|p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()))
-        .unwrap_or_else(|| candidate.to_path_buf());
+    let candidate = candidate.parent().map_or_else(
+        || candidate.to_path_buf(),
+        |p| p.canonicalize().unwrap_or_else(|_| p.to_path_buf()),
+    );
     candidate.starts_with(&dir)
 }
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
     fn external_open_refuses_dangerous_schemes() {
         // §23.4: never file, javascript, or data.
-        for s in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,<b>x</b>"] {
+        for s in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<b>x</b>",
+        ] {
             let url = Url::parse(s).unwrap();
-            assert!(open_external(&url, "system").is_err(), "{s} must be refused");
+            assert!(
+                open_external(&url, "system").is_err(),
+                "{s} must be refused"
+            );
         }
     }
 
@@ -361,8 +395,10 @@ mod tests {
 
     #[test]
     fn save_reports_a_bad_path() {
-        assert!(save_to_path("/nonexistent-root-dir-xyz/sub/file.txt", "x").is_err()
-            || std::path::Path::new("/nonexistent-root-dir-xyz").exists());
+        assert!(
+            save_to_path("/nonexistent-root-dir-xyz/sub/file.txt", "x").is_err()
+                || std::path::Path::new("/nonexistent-root-dir-xyz").exists()
+        );
     }
 
     #[test]
@@ -373,7 +409,9 @@ mod tests {
         assert!(seq.starts_with("\u{1b}]52;c;"));
         assert!(seq.ends_with('\u{7}'));
         // And it round-trips.
-        let decoded = base64::engine::general_purpose::STANDARD.decode(&encoded).unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(&encoded)
+            .unwrap();
         assert_eq!(String::from_utf8(decoded).unwrap(), "https://example.test/");
     }
 
@@ -392,7 +430,10 @@ mod tests {
     fn the_download_directory_honours_the_setting() {
         let paths = sem_config::Paths::rooted("/tmp/profile-test");
         let mut s = sem_config::Settings::default();
-        assert_eq!(download_dir(&paths, &s), PathBuf::from("/tmp/profile-test/downloads"));
+        assert_eq!(
+            download_dir(&paths, &s),
+            PathBuf::from("/tmp/profile-test/downloads")
+        );
         s.download_dir = Some("/tmp/elsewhere".into());
         assert_eq!(download_dir(&paths, &s), PathBuf::from("/tmp/elsewhere"));
     }

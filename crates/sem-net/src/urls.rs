@@ -4,7 +4,15 @@
 use url::Url;
 
 /// Schemes we will fetch.
-pub const FETCHABLE_SCHEMES: &[&str] = &["http", "https", "sem", "file"];
+///
+/// `sem` is the old spelling of `tbro` and stays fetchable: it is written into saved
+/// bookmarks, history rows, and session files, and dropping it would break them.
+pub const FETCHABLE_SCHEMES: &[&str] = &["http", "https", "tbro", "sem", "file"];
+
+const _: () = assert!(
+    sem_core::INTERNAL_SCHEMES.len() == 2,
+    "every internal scheme must also be fetchable, or its pages stop opening"
+);
 
 /// Schemes we will hand to an external browser (§23.4).
 ///
@@ -27,7 +35,11 @@ pub enum UrlPolicyError {
 
 /// Validate a URL for fetching.
 pub fn check_fetchable(url: &Url) -> Result<(), UrlPolicyError> {
-    if url.as_str().chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+    if url
+        .as_str()
+        .chars()
+        .any(|c| (c as u32) < 0x20 || c == '\u{7f}')
+    {
         return Err(UrlPolicyError::ControlCharacters);
     }
     if !FETCHABLE_SCHEMES.contains(&url.scheme()) {
@@ -41,7 +53,11 @@ pub fn check_fetchable(url: &Url) -> Result<(), UrlPolicyError> {
 
 /// Validate a URL before handing it to an external command (§23.4).
 pub fn check_external(url: &Url) -> Result<(), UrlPolicyError> {
-    if url.as_str().chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}') {
+    if url
+        .as_str()
+        .chars()
+        .any(|c| (c as u32) < 0x20 || c == '\u{7f}')
+    {
         return Err(UrlPolicyError::ControlCharacters);
     }
     if !EXTERNAL_SCHEMES.contains(&url.scheme()) {
@@ -81,6 +97,16 @@ pub fn interpret_input(input: &str) -> UserInput {
         }
     }
 
+    // An unambiguous path prefix. `/etc/hosts`, `./notes.md`, `../report.pdf`, and
+    // `~/todo` are not plausible queries or hosts, and nothing else here would recognise
+    // them. A *bare* relative name is deliberately not handled — see [`interpret_cli_arg`]
+    // — because it would make what the address bar does depend on the working directory.
+    if starts_with_path_prefix(s) {
+        if let Some(url) = path_to_file_url(s) {
+            return UserInput::Url(url);
+        }
+    }
+
     // Whitespace inside means a query, not a host.
     if s.split_whitespace().count() > 1 {
         return UserInput::Search(s.to_string());
@@ -106,6 +132,71 @@ pub fn interpret_input(input: &str) -> UserInput {
         }
     }
     UserInput::Search(s.to_string())
+}
+
+/// Interpret a path or URL given on the command line.
+///
+/// Differs from [`interpret_input`] in one way: a bare relative name that actually exists
+/// on disk opens that file. `tbro notes.md` means the file in front of you; typing
+/// `notes.md` into the address bar does not, because by then the reading must not depend
+/// on which directory the browser was started in.
+#[must_use]
+pub fn interpret_cli_arg(input: &str) -> UserInput {
+    let trimmed = input.trim();
+    // The existence check comes first, and beats the host guess. Without that,
+    // `tbro report.html` goes to `https://report.html` — a dot and two letters are
+    // all `interpret_input` needs to read something as a host, and `.md`, `.sh`, and `.it`
+    // are all real top-level domains as well as real file extensions.
+    if !trimmed.is_empty() && !trimmed.contains("://") && std::path::Path::new(trimmed).exists() {
+        if let Some(url) = path_to_file_url(trimmed) {
+            return UserInput::Url(url);
+        }
+    }
+    interpret_input(input)
+}
+
+/// Whether the input opens with something only a filesystem path opens with.
+fn starts_with_path_prefix(s: &str) -> bool {
+    s.starts_with('/')
+        || s.starts_with("./")
+        || s.starts_with("../")
+        || s == "~"
+        || s.starts_with("~/")
+        // A Windows drive letter, so `C:\notes.md` is not read as a `c:` scheme.
+        || (s.len() >= 3
+            && s.as_bytes()[0].is_ascii_alphabetic()
+            && s.as_bytes()[1] == b':'
+            && matches!(s.as_bytes()[2], b'\\' | b'/'))
+}
+
+/// Turn a filesystem path into a `file:` URL, resolving `~` and the working directory.
+///
+/// Returns `None` when the path cannot be made absolute — which on a machine with no home
+/// directory and no readable working directory is the honest answer, not a panic.
+#[must_use]
+pub fn path_to_file_url(input: &str) -> Option<Url> {
+    let expanded = if input == "~" || input.starts_with("~/") {
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+        let mut path = std::path::PathBuf::from(home);
+        if let Some(rest) = input.strip_prefix("~/") {
+            path.push(rest);
+        }
+        path
+    } else {
+        std::path::PathBuf::from(input)
+    };
+
+    let absolute = if expanded.is_absolute() {
+        expanded
+    } else {
+        std::env::current_dir().ok()?.join(expanded)
+    };
+
+    // `canonicalize` resolves `..` and symlinks, which is what makes the displayed URL
+    // match the file actually read. It fails on a path that does not exist, and that is a
+    // case worth keeping: the URL is still built, so the error page can name the path.
+    let resolved = std::fs::canonicalize(&absolute).unwrap_or(absolute);
+    Url::from_file_path(resolved).ok()
 }
 
 /// A homograph finding for the address bar (§23.5).
@@ -327,11 +418,25 @@ fn mixes_scripts(label: &str) -> bool {
 
 /// Characters from other scripts that are visually identical to Latin letters.
 const CONFUSABLES: &[(char, char)] = &[
-    ('\u{0430}', 'a'), ('\u{0435}', 'e'), ('\u{043e}', 'o'), ('\u{0440}', 'p'),
-    ('\u{0441}', 'c'), ('\u{0445}', 'x'), ('\u{0443}', 'y'), ('\u{0456}', 'i'),
-    ('\u{0458}', 'j'), ('\u{04bb}', 'h'), ('\u{0455}', 's'), ('\u{03bf}', 'o'),
-    ('\u{03b1}', 'a'), ('\u{03c1}', 'p'), ('\u{03bd}', 'v'), ('\u{03ba}', 'k'),
-    ('\u{0501}', 'd'), ('\u{04cf}', 'l'), ('\u{0261}', 'g'),
+    ('\u{0430}', 'a'),
+    ('\u{0435}', 'e'),
+    ('\u{043e}', 'o'),
+    ('\u{0440}', 'p'),
+    ('\u{0441}', 'c'),
+    ('\u{0445}', 'x'),
+    ('\u{0443}', 'y'),
+    ('\u{0456}', 'i'),
+    ('\u{0458}', 'j'),
+    ('\u{04bb}', 'h'),
+    ('\u{0455}', 's'),
+    ('\u{03bf}', 'o'),
+    ('\u{03b1}', 'a'),
+    ('\u{03c1}', 'p'),
+    ('\u{03bd}', 'v'),
+    ('\u{03ba}', 'k'),
+    ('\u{0501}', 'd'),
+    ('\u{04cf}', 'l'),
+    ('\u{0261}', 'g'),
 ];
 
 fn all_confusable_with_latin(label: &str) -> bool {
@@ -354,7 +459,10 @@ fn all_confusable_with_latin(label: &str) -> bool {
 pub fn normalize_for_key(url: &Url) -> String {
     let mut u = url.clone();
     u.set_fragment(None);
-    if matches!((u.scheme(), u.port()), ("http", Some(80)) | ("https", Some(443))) {
+    if matches!(
+        (u.scheme(), u.port()),
+        ("http", Some(80)) | ("https", Some(443))
+    ) {
         let _ = u.set_port(None);
     }
     u.to_string()
@@ -370,6 +478,16 @@ pub fn display_host(url: &Url) -> String {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn u(s: &str) -> Url {
@@ -379,7 +497,11 @@ mod tests {
     #[test]
     fn external_open_rejects_dangerous_schemes() {
         // §23.4: never file, javascript, or data.
-        for s in ["file:///etc/passwd", "javascript:alert(1)", "data:text/html,<b>x"] {
+        for s in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<b>x",
+        ] {
             let url = Url::parse(s).unwrap();
             assert!(check_external(&url).is_err(), "{s} must be refused");
         }
@@ -407,8 +529,14 @@ mod tests {
 
     #[test]
     fn input_with_a_scheme_is_a_url() {
-        assert!(matches!(interpret_input("https://example.test/x"), UserInput::Url(_)));
-        assert!(matches!(interpret_input("sem://history"), UserInput::Url(_)));
+        assert!(matches!(
+            interpret_input("https://example.test/x"),
+            UserInput::Url(_)
+        ));
+        assert!(matches!(
+            interpret_input("sem://history"),
+            UserInput::Url(_)
+        ));
     }
 
     #[test]
@@ -419,13 +547,16 @@ mod tests {
                 assert_eq!(u.host_str(), Some("example.test"));
                 assert_eq!(u.path(), "/page");
             }
-            other => panic!("expected a URL, got {other:?}"),
+            other @ UserInput::Search(_) => panic!("expected a URL, got {other:?}"),
         }
     }
 
     #[test]
     fn localhost_and_ips_are_hosts() {
-        assert!(matches!(interpret_input("localhost:8080"), UserInput::Url(_)));
+        assert!(matches!(
+            interpret_input("localhost:8080"),
+            UserInput::Url(_)
+        ));
         assert!(matches!(interpret_input("127.0.0.1"), UserInput::Url(_)));
     }
 
@@ -440,6 +571,95 @@ mod tests {
     fn a_single_word_is_a_search_not_a_host() {
         // "rust" has no dot, so it is a query.
         assert!(matches!(interpret_input("rust"), UserInput::Search(_)));
+    }
+
+    #[test]
+    fn an_unambiguous_path_opens_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notes.md");
+        std::fs::write(&file, b"# notes").unwrap();
+
+        let typed = file.display().to_string();
+        let UserInput::Url(url) = interpret_input(&typed) else {
+            panic!("an absolute path is not a search");
+        };
+        assert_eq!(url.scheme(), "file");
+        assert_eq!(url.to_file_path().unwrap().file_name().unwrap(), "notes.md");
+    }
+
+    #[test]
+    fn a_path_prefix_is_recognised_even_when_nothing_is_there() {
+        // The file need not exist: the error page has to be able to name the path.
+        for s in ["/nowhere/at/all.html", "./missing.md", "../missing.md"] {
+            assert!(
+                matches!(interpret_input(s), UserInput::Url(u) if u.scheme() == "file"),
+                "{s:?} should be read as a path"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bare_name_means_a_file_only_on_the_command_line() {
+        // One test, because it changes the working directory and the tests in this crate
+        // share a process.
+        let dir = tempfile::tempdir().unwrap();
+        let previous = std::env::current_dir().ok();
+        std::env::set_current_dir(dir.path()).unwrap();
+        std::fs::write("report.html", b"<p>x</p>").unwrap();
+        std::fs::write("notes", b"x").unwrap();
+
+        // As a shell argument, an existing name means that file.
+        let opened_as_arg = matches!(
+            interpret_cli_arg("report.html"),
+            UserInput::Url(ref u) if u.scheme() == "file"
+        );
+        // With nothing behind it, it falls through to the ordinary reading — here a host,
+        // because a dot and two letters are all that takes.
+        let missing_is_not_a_file = !matches!(
+            interpret_cli_arg("not-here.html"),
+            UserInput::Url(ref u) if u.scheme() == "file"
+        );
+        // And the address bar never consults the filesystem at all: what a query does must
+        // not depend on which directory the browser happens to have been started in.
+        let bar_ignores_the_disk = matches!(interpret_input("notes"), UserInput::Search(_));
+
+        if let Some(previous) = previous {
+            let _ = std::env::set_current_dir(previous);
+        }
+        assert!(
+            opened_as_arg,
+            "an existing file named as an argument should open"
+        );
+        assert!(
+            missing_is_not_a_file,
+            "a name with no file behind it is not a file"
+        );
+        assert!(
+            bar_ignores_the_disk,
+            "a file in the cwd must not capture a query"
+        );
+    }
+
+    #[test]
+    fn a_windows_drive_letter_is_a_path_not_a_scheme() {
+        // Without this, `C:\notes.md` parses as a URL with scheme `c`.
+        assert!(starts_with_path_prefix("C:\\notes.md"));
+        assert!(starts_with_path_prefix("d:/notes.md"));
+        assert!(!starts_with_path_prefix("https://example.com"));
+        assert!(!starts_with_path_prefix("mailto:a@b.test"));
+    }
+
+    #[test]
+    fn a_url_still_wins_over_a_path_reading() {
+        // A leading slash inside a URL must not turn the whole thing into a file path.
+        assert!(matches!(
+            interpret_input("https://example.com/a/b"),
+            UserInput::Url(u) if u.scheme() == "https"
+        ));
+        assert!(matches!(
+            interpret_input("sem://home"),
+            UserInput::Url(u) if u.scheme() == "sem"
+        ));
     }
 
     #[test]
@@ -474,14 +694,26 @@ mod tests {
 
     #[test]
     fn normalize_drops_fragment_and_default_port() {
-        assert_eq!(normalize_for_key(&u("https://a.test:443/x#frag")), "https://a.test/x");
-        assert_eq!(normalize_for_key(&u("http://a.test:80/x")), "http://a.test/x");
-        assert_eq!(normalize_for_key(&u("https://a.test:8443/x")), "https://a.test:8443/x");
+        assert_eq!(
+            normalize_for_key(&u("https://a.test:443/x#frag")),
+            "https://a.test/x"
+        );
+        assert_eq!(
+            normalize_for_key(&u("http://a.test:80/x")),
+            "http://a.test/x"
+        );
+        assert_eq!(
+            normalize_for_key(&u("https://a.test:8443/x")),
+            "https://a.test:8443/x"
+        );
     }
 
     #[test]
     fn display_host_strips_www() {
-        assert_eq!(display_host(&u("https://www.example.test/a")), "example.test");
+        assert_eq!(
+            display_host(&u("https://www.example.test/a")),
+            "example.test"
+        );
     }
 
     #[test]

@@ -97,7 +97,7 @@ impl Cookie {
         }
         match self.same_site {
             SameSite::None => true,
-            SameSite::Lax => !(ctx.cross_site && !ctx.top_level_navigation),
+            SameSite::Lax => !ctx.cross_site || ctx.top_level_navigation,
             SameSite::Strict => !ctx.cross_site,
         }
     }
@@ -150,7 +150,12 @@ pub struct CookieJar {
 impl CookieJar {
     #[must_use]
     pub fn new(policy: CookiePolicy) -> Self {
-        Self { cookies: Vec::new(), policy, max_per_domain: 50, max_total: 3_000 }
+        Self {
+            cookies: Vec::new(),
+            policy,
+            max_per_domain: 50,
+            max_total: 3_000,
+        }
     }
 
     #[must_use]
@@ -206,9 +211,11 @@ impl CookieJar {
     }
 
     fn insert(&mut self, cookie: Cookie) {
-        if let Some(existing) = self.cookies.iter_mut().find(|c| {
-            c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path
-        }) {
+        if let Some(existing) = self
+            .cookies
+            .iter_mut()
+            .find(|c| c.name == cookie.name && c.domain == cookie.domain && c.path == cookie.path)
+        {
             // RFC 6265: replacing a cookie preserves its creation time.
             let created = existing.created;
             *existing = Cookie { created, ..cookie };
@@ -227,8 +234,11 @@ impl CookieJar {
     fn enforce_caps(&mut self) {
         let cap = self.max_per_domain;
         let domains: Vec<String> = {
-            let mut d: Vec<String> =
-                self.cookies.iter().map(|c| registrable_domain(&c.domain)).collect();
+            let mut d: Vec<String> = self
+                .cookies
+                .iter()
+                .map(|c| registrable_domain(&c.domain))
+                .collect();
             d.sort_unstable();
             d.dedup();
             d
@@ -258,8 +268,7 @@ impl CookieJar {
                 .iter()
                 .enumerate()
                 .min_by_key(|(_, c)| c.last_access)
-                .map(|(i, _)| i)
-                .unwrap_or(0);
+                .map_or(0, |(i, _)| i);
             self.cookies.remove(oldest);
         }
     }
@@ -283,12 +292,18 @@ impl CookieJar {
         }
         matching.sort_by(|&a, &b| {
             let (ca, cb) = (&self.cookies[a], &self.cookies[b]);
-            cb.path.len().cmp(&ca.path.len()).then(ca.created.cmp(&cb.created))
+            cb.path
+                .len()
+                .cmp(&ca.path.len())
+                .then(ca.created.cmp(&cb.created))
         });
         let mut parts = Vec::with_capacity(matching.len());
         for i in matching {
             self.cookies[i].last_access = now;
-            parts.push(format!("{}={}", self.cookies[i].name, self.cookies[i].value));
+            parts.push(format!(
+                "{}={}",
+                self.cookies[i].name, self.cookies[i].value
+            ));
         }
         Some(parts.join("; "))
     }
@@ -296,7 +311,10 @@ impl CookieJar {
     /// Cookies for a host, for the `sem://cookies` page.
     #[must_use]
     pub fn for_host(&self, host: &str) -> Vec<&Cookie> {
-        self.cookies.iter().filter(|c| c.domain_matches(host)).collect()
+        self.cookies
+            .iter()
+            .filter(|c| c.domain_matches(host))
+            .collect()
     }
 
     #[must_use]
@@ -310,7 +328,8 @@ impl CookieJar {
         match domain {
             Some(d) => {
                 let d = d.trim_start_matches('.').to_ascii_lowercase();
-                self.cookies.retain(|c| !c.domain_matches(&d) && c.domain != d);
+                self.cookies
+                    .retain(|c| !c.domain_matches(&d) && c.domain != d);
             }
             None => self.cookies.clear(),
         }
@@ -336,7 +355,11 @@ impl CookieJar {
         if !self.policy.persists() {
             return Vec::new();
         }
-        self.cookies.iter().filter(|c| !c.is_session()).cloned().collect()
+        self.cookies
+            .iter()
+            .filter(|c| !c.is_session())
+            .cloned()
+            .collect()
     }
 
     /// Restore from disk, dropping anything that expired while we were away.
@@ -402,10 +425,15 @@ pub fn parse_set_cookie(header: &str, url: &Url) -> Result<Cookie, CookieRejecte
     let mut expires_attr: Option<SystemTime> = None;
 
     for attr in parts {
-        let (k, v) = attr.split_once('=').map_or((attr.trim(), ""), |(k, v)| (k.trim(), v.trim()));
+        let (k, v) = attr
+            .split_once('=')
+            .map_or((attr.trim(), ""), |(k, v)| (k.trim(), v.trim()));
         match k.to_ascii_lowercase().as_str() {
             "domain" => {
-                let d = v.trim_start_matches('.').trim_end_matches('.').to_ascii_lowercase();
+                let d = v
+                    .trim_start_matches('.')
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
                 if d.is_empty() {
                     continue;
                 }
@@ -512,14 +540,13 @@ pub fn is_public_suffix(domain: &str) -> bool {
 /// The common multi-label public suffixes. Not exhaustive by design — see the note on
 /// [`registrable_domain`].
 const MULTIPART_SUFFIXES: &[&str] = &[
-    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk", "sch.uk",
-    "com.au", "net.au", "org.au", "edu.au", "gov.au", "id.au",
-    "co.jp", "or.jp", "ne.jp", "ac.jp", "go.jp", "com.cn", "net.cn", "org.cn", "gov.cn",
-    "co.in", "net.in", "org.in", "gen.in", "firm.in", "ind.in", "gov.in", "ac.in",
-    "com.br", "net.br", "org.br", "gov.br", "com.mx", "com.ar", "com.tr", "com.sg",
-    "co.kr", "or.kr", "co.za", "org.za", "co.nz", "net.nz", "org.nz", "govt.nz",
-    "com.hk", "org.hk", "com.tw", "org.tw", "co.il", "org.il", "com.pl", "com.ua",
-    "com.ru", "com.vn", "com.my", "com.ph", "com.pk", "com.eg", "com.sa", "com.ng",
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk", "sch.uk", "com.au", "net.au",
+    "org.au", "edu.au", "gov.au", "id.au", "co.jp", "or.jp", "ne.jp", "ac.jp", "go.jp", "com.cn",
+    "net.cn", "org.cn", "gov.cn", "co.in", "net.in", "org.in", "gen.in", "firm.in", "ind.in",
+    "gov.in", "ac.in", "com.br", "net.br", "org.br", "gov.br", "com.mx", "com.ar", "com.tr",
+    "com.sg", "co.kr", "or.kr", "co.za", "org.za", "co.nz", "net.nz", "org.nz", "govt.nz",
+    "com.hk", "org.hk", "com.tw", "org.tw", "co.il", "org.il", "com.pl", "com.ua", "com.ru",
+    "com.vn", "com.my", "com.ph", "com.pk", "com.eg", "com.sa", "com.ng",
 ];
 
 /// Parse the date formats servers actually send in `Expires`.
@@ -543,7 +570,9 @@ pub fn parse_http_date(s: &str) -> Option<SystemTime> {
         .first()
         .and_then(|t| t.get(..3))
         .is_some_and(|p| DAYS.contains(&p.to_ascii_lowercase().as_str()))
-        && tokens.first().is_some_and(|t| !t.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        && tokens
+            .first()
+            .is_some_and(|t| !t.chars().next().is_some_and(|c| c.is_ascii_digit()))
     {
         tokens.remove(0);
     }
@@ -584,7 +613,9 @@ pub fn parse_http_date(s: &str) -> Option<SystemTime> {
     }
 
     let days = days_from_civil(year, month, day);
-    let secs = days.checked_mul(86_400)?.checked_add(h * 3600 + mi * 60 + sec)?;
+    let secs = days
+        .checked_mul(86_400)?
+        .checked_add(h * 3600 + mi * 60 + sec)?;
     SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(secs))
 }
 
@@ -609,6 +640,16 @@ fn days_from_civil(y: u64, m: u64, d: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn url(s: &str) -> Url {
@@ -628,7 +669,11 @@ mod tests {
         let mut jar = CookieJar::new(CookiePolicy::AcceptAll);
         let u = url("https://example.test/app/page");
         jar.store("sid=abc123", &u, &ctx(u.as_str())).unwrap();
-        assert_eq!(jar.header_for(&ctx("https://example.test/app/page")).as_deref(), Some("sid=abc123"));
+        assert_eq!(
+            jar.header_for(&ctx("https://example.test/app/page"))
+                .as_deref(),
+            Some("sid=abc123")
+        );
     }
 
     #[test]
@@ -643,7 +688,8 @@ mod tests {
     fn domain_cookies_reach_subdomains() {
         let mut jar = CookieJar::new(CookiePolicy::AcceptAll);
         let u = url("https://example.test/");
-        jar.store("a=1; Domain=example.test", &u, &ctx(u.as_str())).unwrap();
+        jar.store("a=1; Domain=example.test", &u, &ctx(u.as_str()))
+            .unwrap();
         assert!(jar.header_for(&ctx("https://sub.example.test/")).is_some());
         // But not to a domain that merely ends with the same string.
         assert!(jar.header_for(&ctx("https://notexample.test/")).is_none());
@@ -653,7 +699,9 @@ mod tests {
     fn a_site_cannot_set_a_cookie_for_another_domain() {
         let mut jar = CookieJar::new(CookiePolicy::AcceptAll);
         let u = url("https://evil.test/");
-        let err = jar.store("a=1; Domain=bank.test", &u, &ctx(u.as_str())).unwrap_err();
+        let err = jar
+            .store("a=1; Domain=bank.test", &u, &ctx(u.as_str()))
+            .unwrap_err();
         assert!(matches!(err, CookieRejected::DomainNotAllowed(_)));
     }
 
@@ -661,9 +709,13 @@ mod tests {
     fn a_site_cannot_set_a_supercookie_on_a_public_suffix() {
         let mut jar = CookieJar::new(CookiePolicy::AcceptAll);
         let u = url("https://shop.co.uk/");
-        assert!(jar.store("a=1; Domain=co.uk", &u, &ctx(u.as_str())).is_err());
+        assert!(jar
+            .store("a=1; Domain=co.uk", &u, &ctx(u.as_str()))
+            .is_err());
         let u2 = url("https://example.test/");
-        assert!(jar.store("a=1; Domain=test", &u2, &ctx(u2.as_str())).is_err());
+        assert!(jar
+            .store("a=1; Domain=test", &u2, &ctx(u2.as_str()))
+            .is_err());
     }
 
     #[test]
@@ -672,9 +724,13 @@ mod tests {
         let u = url("https://example.test/app/");
         jar.store("a=1; Path=/app", &u, &ctx(u.as_str())).unwrap();
         assert!(jar.header_for(&ctx("https://example.test/app")).is_some());
-        assert!(jar.header_for(&ctx("https://example.test/app/sub")).is_some());
+        assert!(jar
+            .header_for(&ctx("https://example.test/app/sub"))
+            .is_some());
         // `/application` must NOT match `/app`.
-        assert!(jar.header_for(&ctx("https://example.test/application")).is_none());
+        assert!(jar
+            .header_for(&ctx("https://example.test/application"))
+            .is_none());
     }
 
     #[test]
@@ -691,7 +747,10 @@ mod tests {
         let mut jar = CookieJar::new(CookiePolicy::BlockThirdParty);
         let u = url("https://tracker.test/pixel");
         let c = cross_ctx("https://tracker.test/pixel", "https://news.test/article");
-        assert_eq!(jar.store("id=1", &u, &c).unwrap_err(), CookieRejected::ThirdParty);
+        assert_eq!(
+            jar.store("id=1", &u, &c).unwrap_err(),
+            CookieRejected::ThirdParty
+        );
         // The same cookie is fine first-party.
         let same = cross_ctx("https://tracker.test/pixel", "https://tracker.test/");
         assert!(jar.store("id=1", &u, &same).is_ok());
@@ -705,18 +764,27 @@ mod tests {
 
         let mut post = cross_ctx("https://bank.test/transfer", "https://evil.test/");
         post.top_level_navigation = false;
-        assert!(jar.header_for(&post).is_none(), "Lax must not travel on a cross-site POST");
+        assert!(
+            jar.header_for(&post).is_none(),
+            "Lax must not travel on a cross-site POST"
+        );
 
         let nav = cross_ctx("https://bank.test/", "https://evil.test/");
-        assert!(jar.header_for(&nav).is_some(), "Lax travels on top-level navigation");
+        assert!(
+            jar.header_for(&nav).is_some(),
+            "Lax travels on top-level navigation"
+        );
     }
 
     #[test]
     fn samesite_strict_withholds_on_any_cross_site_request() {
         let mut jar = CookieJar::new(CookiePolicy::AcceptAll);
         let u = url("https://bank.test/");
-        jar.store("session=x; SameSite=Strict", &u, &ctx(u.as_str())).unwrap();
-        assert!(jar.header_for(&cross_ctx("https://bank.test/", "https://evil.test/")).is_none());
+        jar.store("session=x; SameSite=Strict", &u, &ctx(u.as_str()))
+            .unwrap();
+        assert!(jar
+            .header_for(&cross_ctx("https://bank.test/", "https://evil.test/"))
+            .is_none());
     }
 
     #[test]
@@ -724,10 +792,13 @@ mod tests {
         let mut jar = CookieJar::new(CookiePolicy::AcceptAll);
         let u = url("https://example.test/");
         assert_eq!(
-            jar.store("a=1; SameSite=None", &u, &ctx(u.as_str())).unwrap_err(),
+            jar.store("a=1; SameSite=None", &u, &ctx(u.as_str()))
+                .unwrap_err(),
             CookieRejected::SameSiteNoneInsecure
         );
-        assert!(jar.store("a=1; SameSite=None; Secure", &u, &ctx(u.as_str())).is_ok());
+        assert!(jar
+            .store("a=1; SameSite=None; Secure", &u, &ctx(u.as_str()))
+            .is_ok());
     }
 
     #[test]
@@ -771,7 +842,8 @@ mod tests {
         let mut jar = CookieJar::new(CookiePolicy::AcceptAll);
         let u = url("https://example.test/a/b/");
         jar.store("x=root; Path=/", &u, &ctx(u.as_str())).unwrap();
-        jar.store("x2=deep; Path=/a/b", &u, &ctx(u.as_str())).unwrap();
+        jar.store("x2=deep; Path=/a/b", &u, &ctx(u.as_str()))
+            .unwrap();
         let h = jar.header_for(&ctx("https://example.test/a/b/c")).unwrap();
         assert!(h.starts_with("x2=deep"), "got {h:?}");
     }
@@ -780,9 +852,13 @@ mod tests {
     fn session_only_policy_writes_nothing_to_disk() {
         let mut jar = CookieJar::new(CookiePolicy::SessionOnly);
         let u = url("https://example.test/");
-        jar.store("a=1; Max-Age=86400", &u, &ctx(u.as_str())).unwrap();
+        jar.store("a=1; Max-Age=86400", &u, &ctx(u.as_str()))
+            .unwrap();
         assert!(jar.export_persistent().is_empty());
-        assert!(jar.all()[0].is_session(), "expiry must be dropped under session-only");
+        assert!(
+            jar.all()[0].is_session(),
+            "expiry must be dropped under session-only"
+        );
     }
 
     #[test]
@@ -790,7 +866,8 @@ mod tests {
         let mut jar = CookieJar::new(CookiePolicy::AcceptAll);
         let u = url("https://example.test/");
         jar.store("sess=1", &u, &ctx(u.as_str())).unwrap();
-        jar.store("keep=1; Max-Age=86400", &u, &ctx(u.as_str())).unwrap();
+        jar.store("keep=1; Max-Age=86400", &u, &ctx(u.as_str()))
+            .unwrap();
         let out = jar.export_persistent();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].name, "keep");
@@ -840,7 +917,10 @@ mod tests {
     fn oversized_cookies_are_rejected() {
         let u = url("https://example.test/");
         let big = format!("a={}", "x".repeat(MAX_COOKIE_BYTES + 1));
-        assert_eq!(parse_set_cookie(&big, &u).unwrap_err(), CookieRejected::TooLarge);
+        assert_eq!(
+            parse_set_cookie(&big, &u).unwrap_err(),
+            CookieRejected::TooLarge
+        );
     }
 
     #[test]

@@ -29,7 +29,20 @@
     clippy::too_many_lines,
     clippy::too_many_arguments
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // node-kind dispatch and theme tables
+    clippy::match_same_arms,
+    // `RenderOptions` and `FrameOptions` are flag records
+    clippy::struct_excessive_bools,
+)]
+#![allow(
+    // row and column counts cross into signed arithmetic
+    clippy::cast_possible_wrap,
+)]
 
+pub mod draw_image;
+pub mod graphics;
 pub mod images;
 pub mod input;
 pub mod layout;
@@ -37,9 +50,14 @@ pub mod panes;
 pub mod render;
 pub mod theme;
 
-pub use images::{CellImage, GraphicsProtocol, ImageCache, ImageError};
-pub use input::{apply_edit, edit_action, hint_action, translate, EditAction, HintAction};
-pub use layout::{compute as compute_frame, section_indent, text_width, Frame, FrameOptions};
+pub use graphics::GraphicsImage;
+pub use images::{CellImage, DecodedImage, GraphicsProtocol, ImageCache, ImageError};
+pub use input::{
+    apply_edit, edit_action, hint_action, translate, zap_action, EditAction, HintAction,
+};
+pub use layout::{
+    compute as compute_frame, section_indent, text_width, text_width_in, Frame, FrameOptions,
+};
 pub use render::{
     format_duration, scroll_percent, Highlight, ImageSlot, LayoutCache, RenderOptions, Row,
 };

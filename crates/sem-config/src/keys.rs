@@ -7,7 +7,9 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 pub struct Mods {
     pub ctrl: bool,
     pub alt: bool,
@@ -15,14 +17,39 @@ pub struct Mods {
 }
 
 impl Mods {
-    pub const NONE: Self = Self { ctrl: false, alt: false, shift: false };
-    pub const CTRL: Self = Self { ctrl: true, alt: false, shift: false };
-    pub const ALT: Self = Self { ctrl: false, alt: true, shift: false };
-    pub const SHIFT: Self = Self { ctrl: false, alt: false, shift: true };
+    pub const NONE: Self = Self {
+        ctrl: false,
+        alt: false,
+        shift: false,
+    };
+    pub const CTRL: Self = Self {
+        ctrl: true,
+        alt: false,
+        shift: false,
+    };
+    pub const ALT: Self = Self {
+        ctrl: false,
+        alt: true,
+        shift: false,
+    };
+    pub const SHIFT: Self = Self {
+        ctrl: false,
+        alt: false,
+        shift: true,
+    };
 
     #[must_use]
     pub const fn is_none(self) -> bool {
         !self.ctrl && !self.alt && !self.shift
+    }
+
+    /// True when nothing but Shift is held.
+    ///
+    /// The distinction that matters for typed text: `A` arrives as Shift+`a` on some
+    /// terminals and as a bare `A` on others, and both are a character the reader typed.
+    #[must_use]
+    pub const fn is_typing(self) -> bool {
+        !self.ctrl && !self.alt
     }
 }
 
@@ -59,17 +86,26 @@ pub struct KeyChord {
 impl KeyChord {
     #[must_use]
     pub const fn plain(key: Key) -> Self {
-        Self { key, mods: Mods::NONE }
+        Self {
+            key,
+            mods: Mods::NONE,
+        }
     }
 
     #[must_use]
     pub const fn ctrl(c: char) -> Self {
-        Self { key: Key::Char(c), mods: Mods::CTRL }
+        Self {
+            key: Key::Char(c),
+            mods: Mods::CTRL,
+        }
     }
 
     #[must_use]
     pub const fn char(c: char) -> Self {
-        Self { key: Key::Char(c), mods: Mods::NONE }
+        Self {
+            key: Key::Char(c),
+            mods: Mods::NONE,
+        }
     }
 
     /// Parse one chord: `a`, `G`, `<C-d>`, `<Tab>`, `<S-Tab>`, `<Esc>`, `<F5>`.
@@ -102,7 +138,11 @@ impl KeyChord {
             if let Some(r) = lower.strip_prefix("c-").map(|_| &rest[2..]) {
                 mods.ctrl = true;
                 rest = r;
-            } else if let Some(r) = lower.strip_prefix("a-").or_else(|| lower.strip_prefix("m-")).map(|_| &rest[2..]) {
+            } else if let Some(r) = lower
+                .strip_prefix("a-")
+                .or_else(|| lower.strip_prefix("m-"))
+                .map(|_| &rest[2..])
+            {
                 mods.alt = true;
                 rest = r;
             } else if let Some(r) = lower.strip_prefix("s-").map(|_| &rest[2..]) {
@@ -160,7 +200,9 @@ impl KeyChord {
         let mut rest = s.trim();
         while !rest.is_empty() {
             if rest.starts_with('<') {
-                let end = rest.find('>').ok_or_else(|| KeyParseError::Unknown(rest.to_string()))?;
+                let end = rest
+                    .find('>')
+                    .ok_or_else(|| KeyParseError::Unknown(rest.to_string()))?;
                 out.push(Self::parse(&rest[..=end])?);
                 rest = &rest[end + 1..];
             } else {
@@ -233,6 +275,16 @@ pub enum KeyParseError {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -250,7 +302,10 @@ mod tests {
 
     #[test]
     fn shift_tab_is_backtab() {
-        assert_eq!(KeyChord::parse("<S-Tab>").unwrap(), KeyChord::plain(Key::BackTab));
+        assert_eq!(
+            KeyChord::parse("<S-Tab>").unwrap(),
+            KeyChord::plain(Key::BackTab)
+        );
         assert_eq!(KeyChord::parse("<Tab>").unwrap(), KeyChord::plain(Key::Tab));
     }
 

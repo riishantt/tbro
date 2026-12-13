@@ -2,10 +2,12 @@
 //!
 //! These make the browser scriptable and pipeable, and they double as the cheapest
 //! possible test harness: every extraction bug is one shell command away from being
-//! visible. `sembrowse --dump URL | wc -w` is an acceptance criterion (§30.16).
+//! visible. `tbro --dump URL | wc -w` is an acceptance criterion (§30.16).
 
 use sem_core::{Document, NodeKind};
 use sem_text::{wrap_spans, WrapOptions};
+// `write!` into a `String` never fails; the results are discarded deliberately.
+use std::fmt::Write as _;
 
 /// Render a document as plain text, wrapped to `width` (0 means no wrapping).
 ///
@@ -24,7 +26,10 @@ pub fn dump_text(doc: &Document, width: u16) -> String {
             return;
         }
         let spans = [sem_core::Span::text(text)];
-        for line in wrap_spans(&spans, WrapOptions::indented(width as usize, indent, indent)) {
+        for line in wrap_spans(
+            &spans,
+            WrapOptions::indented(width as usize, indent, indent),
+        ) {
             out.push_str(&line.plain_text());
             out.push('\n');
         }
@@ -65,7 +70,11 @@ pub fn dump_text(doc: &Document, width: u16) -> String {
         }
     }
     for note in &doc.capabilities.notes {
-        emit(&format!("{}: {}", note.code.label(), note.detail), 2, &mut out);
+        emit(
+            &format!("{}: {}", note.code.label(), note.detail),
+            2,
+            &mut out,
+        );
     }
 
     out
@@ -87,7 +96,9 @@ fn write_node(node: &sem_core::Node, width: u16, indent: usize, out: &mut String
     };
 
     match &node.kind {
-        NodeKind::Section { heading, children, .. } => {
+        NodeKind::Section {
+            heading, children, ..
+        } => {
             if let Some(h) = heading {
                 write_node(h, width, indent, out);
             }
@@ -109,10 +120,11 @@ fn write_node(node: &sem_core::Node, width: u16, indent: usize, out: &mut String
             // any script that greps the output.
             let count = children.len();
             out.push_str(&" ".repeat(indent));
-            out.push_str(&format!(
+            let _ = write!(
+                out,
                 "[navigation: {count} item{} — see --links]\n\n",
                 if count == 1 { "" } else { "s" }
-            ));
+            );
         }
         NodeKind::Heading { level, spans } => {
             out.push('\n');
@@ -126,15 +138,25 @@ fn write_node(node: &sem_core::Node, width: u16, indent: usize, out: &mut String
             wrap(spans, indent, out);
             out.push('\n');
         }
-        NodeKind::List { ordered, start, items } => {
+        NodeKind::List {
+            ordered,
+            start,
+            items,
+        } => {
             for (i, item) in items.iter().enumerate() {
                 let marker = if *ordered {
-                    format!("{}. ", start + i as i64)
+                    format!("{}. ", start + i64::try_from(i).unwrap_or(0))
                 } else {
                     "- ".to_string()
                 };
                 let mut buf = String::new();
-                write_node(item, width.saturating_sub(marker.len() as u16), indent + 2, &mut buf);
+                let marker_width = u16::try_from(marker.len()).unwrap_or(u16::MAX);
+                write_node(
+                    item,
+                    width.saturating_sub(marker_width),
+                    indent + 2,
+                    &mut buf,
+                );
                 let trimmed = buf.trim_start();
                 out.push_str(&" ".repeat(indent));
                 out.push_str(&marker);
@@ -143,7 +165,11 @@ fn write_node(node: &sem_core::Node, width: u16, indent: usize, out: &mut String
             }
             out.push('\n');
         }
-        NodeKind::Table { caption, head, body } => {
+        NodeKind::Table {
+            caption,
+            head,
+            body,
+        } => {
             if let Some(c) = caption {
                 out.push_str(&" ".repeat(indent));
                 out.push_str(c.as_str());
@@ -158,7 +184,7 @@ fn write_node(node: &sem_core::Node, width: u16, indent: usize, out: &mut String
             out.push('\n');
         }
         NodeKind::Code { lang, text } => {
-            out.push_str(&format!("```{}\n", lang.clone().unwrap_or_default()));
+            let _ = writeln!(out, "```{}", lang.clone().unwrap_or_default());
             out.push_str(text.as_str());
             out.push_str("\n```\n\n");
         }
@@ -180,30 +206,35 @@ fn write_node(node: &sem_core::Node, width: u16, indent: usize, out: &mut String
             if alt.is_blank() {
                 out.push_str("[image]\n");
             } else {
-                out.push_str(&format!("[image: {alt}]\n"));
+                let _ = writeln!(out, "[image: {alt}]");
             }
             if let Some(c) = caption {
                 out.push_str(&" ".repeat(indent));
-                out.push_str(&format!("{c}\n"));
+                let _ = writeln!(out, "{c}");
             }
             out.push('\n');
         }
-        NodeKind::Media { kind, title, duration, .. } => {
+        NodeKind::Media {
+            kind,
+            title,
+            duration,
+            ..
+        } => {
             let d = duration.map(sem_ui::format_duration).unwrap_or_default();
             out.push_str(&" ".repeat(indent));
             if d.is_empty() {
-                out.push_str(&format!("[{}: {title}]\n\n", kind.label()));
+                let _ = writeln!(out, "[{}: {title}]\n", kind.label());
             } else {
-                out.push_str(&format!("[{}: {title} · {d}]\n\n", kind.label()));
+                let _ = writeln!(out, "[{}: {title} · {d}]\n", kind.label());
             }
         }
         NodeKind::FormRef { form_id } => {
-            out.push_str(&format!("[form {}]\n\n", form_id.get() + 1));
+            let _ = writeln!(out, "[form {}]\n", form_id.get() + 1);
         }
         NodeKind::Conversation { turns } => {
             for turn in turns {
                 if let Some(s) = &turn.speaker {
-                    out.push_str(&format!("{s}:\n"));
+                    let _ = writeln!(out, "{s}:");
                 }
                 for c in &turn.children {
                     write_node(c, width, indent + 2, out);
@@ -211,7 +242,7 @@ fn write_node(node: &sem_core::Node, width: u16, indent: usize, out: &mut String
             }
         }
         NodeKind::Status { message, .. } => {
-            out.push_str(&format!("-- {message} --\n\n"));
+            let _ = writeln!(out, "-- {message} --\n");
         }
         NodeKind::Divider => out.push_str("---\n\n"),
         NodeKind::Raw { text } => {
@@ -229,16 +260,19 @@ pub fn dump_json(doc: &Document) -> serde_json::Result<String> {
 /// Links, one per line: `role<TAB>url<TAB>text`.
 #[must_use]
 pub fn dump_links(doc: &Document, all: bool) -> String {
-    let links: Vec<&sem_core::LinkRef> =
-        if all { doc.links.all().iter().collect() } else { doc.links.primary() };
+    let links: Vec<&sem_core::LinkRef> = if all {
+        doc.links.all().iter().collect()
+    } else {
+        doc.links.primary()
+    };
     let mut out = String::new();
     for l in links {
-        out.push_str(&format!("{}\t{}\t{}\n", l.role.label(), l.url, l.display_text()));
+        let _ = writeln!(out, "{}\t{}\t{}", l.role.label(), l.url, l.display_text());
     }
     if !all {
         let hidden = doc.links.hidden_count();
         if hidden > 0 {
-            out.push_str(&format!("# {hidden} more (use --links with a wider filter)\n"));
+            let _ = writeln!(out, "# {hidden} more (use --links with a wider filter)");
         }
     }
     out
@@ -253,33 +287,44 @@ pub fn dump_forms(doc: &Document) -> String {
         return out;
     }
     for form in &doc.forms {
-        out.push_str(&format!(
-            "form {}\t{}\t{}\t{}\tintent={} ({:.2})\n",
+        let _ = writeln!(
+            out,
+            "form {}\t{}\t{}\t{}\tintent={} ({:.2})",
             form.id.get() + 1,
             form.method.as_str(),
             form.action,
             form.display_label(),
             form.intent.value.label(),
             form.intent.confidence
-        ));
+        );
         for field in &form.fields {
             if field.kind.is_button() {
                 continue;
             }
-            out.push_str(&format!(
-                "  {}\t{}\t{}\t{}{}\n",
+            let _ = writeln!(
+                out,
+                "  {}\t{}\t{}\t{}{}",
                 field.name.clone().unwrap_or_else(|| "(unnamed)".into()),
-                format!("{:?}", field.kind).to_lowercase(),
+                field_kind_name(field.kind),
                 field.display_label(),
                 if field.required { "required " } else { "" },
-                format!("~{:.2} from {}", field.label.confidence, field.label.source.label())
-            ));
+                format_args!(
+                    "~{:.2} from {}",
+                    field.label.confidence,
+                    field.label.source.label()
+                ),
+            );
         }
         for button in &form.submits {
-            out.push_str(&format!("  [submit]\t{}\n", button.label));
+            let _ = writeln!(out, "  [submit]\t{}", button.label);
         }
     }
     out
+}
+
+/// A field kind as a lowercase word, for the scriptable `--forms` output.
+fn field_kind_name(kind: sem_core::FieldKind) -> String {
+    format!("{kind:?}").to_lowercase()
 }
 
 /// One-line summary for scripting: pattern, status, counts.
@@ -297,14 +342,29 @@ pub fn summary(doc: &Document, form_count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use sem_config::Settings;
     use url::Url;
 
     fn doc_from(html: &str) -> Document {
         let u = Url::parse("https://example.test/page").unwrap();
-        sem_engine::parse_response(html.as_bytes(), Some(&u), Some("text/html"), &Settings::default())
-            .document
+        sem_engine::parse_response(
+            html.as_bytes(),
+            Some(&u),
+            Some("text/html"),
+            &Settings::default(),
+        )
+        .document
     }
 
     #[test]
@@ -324,7 +384,7 @@ mod tests {
 
     #[test]
     fn dumped_text_is_word_countable() {
-        // §30.16: `sembrowse --dump URL | wc -w` must give a sensible number.
+        // §30.16: `tbro --dump URL | wc -w` must give a sensible number.
         let doc = doc_from(&format!(
             "<main>{}</main>",
             "<p>A paragraph with exactly eight words in it.</p>".repeat(10)
@@ -337,7 +397,10 @@ mod tests {
     fn dump_wraps_to_the_requested_width() {
         let doc = doc_from(&format!("<main><p>{}</p></main>", "word ".repeat(100)));
         for line in dump_text(&doc, 40).lines() {
-            assert!(sem_text::display_width(line) <= 40, "line too wide: {line:?}");
+            assert!(
+                sem_text::display_width(line) <= 40,
+                "line too wide: {line:?}"
+            );
         }
     }
 
@@ -345,7 +408,10 @@ mod tests {
     fn width_zero_does_not_wrap() {
         let doc = doc_from(&format!("<main><p>{}</p></main>", "word ".repeat(60)));
         let text = dump_text(&doc, 0);
-        assert!(text.lines().any(|l| l.len() > 100), "width 0 must leave lines intact");
+        assert!(
+            text.lines().any(|l| l.len() > 100),
+            "width 0 must leave lines intact"
+        );
     }
 
     #[test]
@@ -401,7 +467,10 @@ mod tests {
     fn json_output_is_sanitized() {
         let doc = doc_from("<main><p>\u{1b}[31mred\u{1b}[0m</p></main>");
         let json = dump_json(&doc).unwrap();
-        assert!(!json.contains("\\u001b"), "escapes must not survive into JSON");
+        assert!(
+            !json.contains("\\u001b"),
+            "escapes must not survive into JSON"
+        );
     }
 
     #[test]
@@ -480,7 +549,10 @@ mod tests {
         let text = dump_text(&doc, 40);
         assert!(text.contains("所有权"));
         for line in text.lines() {
-            assert!(sem_text::display_width(line) <= 40, "CJK line too wide: {line:?}");
+            assert!(
+                sem_text::display_width(line) <= 40,
+                "CJK line too wide: {line:?}"
+            );
         }
     }
 }

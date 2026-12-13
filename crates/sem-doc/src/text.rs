@@ -23,7 +23,13 @@ pub fn parse_text(src: &str, base: Option<&Url>) -> Document {
                 let (safe, rep) = SafeText::sanitize_reported(&text);
                 sanitize.merge(rep);
                 if !safe.is_blank() {
-                    blocks.push(Node::new(ids.node(), NodeKind::Code { lang: None, text: safe }));
+                    blocks.push(Node::new(
+                        ids.node(),
+                        NodeKind::Code {
+                            lang: None,
+                            text: safe,
+                        },
+                    ));
                 }
             }
             Block::Paragraph(text) => {
@@ -45,7 +51,8 @@ pub fn parse_text(src: &str, base: Option<&Url>) -> Document {
     doc.capabilities.sanitize = sanitize;
     if !sanitize.is_clean() {
         let detail = sanitize.describe().unwrap_or_default();
-        doc.capabilities.note(sem_core::NoteCode::SanitizerRemoval, detail);
+        doc.capabilities
+            .note(sem_core::NoteCode::SanitizerRemoval, detail);
     }
     doc.capabilities.extraction_confidence = 0.9;
     doc
@@ -68,7 +75,11 @@ fn split_paragraphs(src: &str) -> Vec<Block> {
             return;
         }
         let text = std::mem::take(buf);
-        out.push(if pre { Block::Preformatted(text) } else { Block::Paragraph(text) });
+        out.push(if pre {
+            Block::Preformatted(text)
+        } else {
+            Block::Paragraph(text)
+        });
     };
 
     for line in src.lines() {
@@ -79,9 +90,8 @@ fn split_paragraphs(src: &str) -> Vec<Block> {
         }
         // An indented line, or one made of box-drawing characters, is layout the author
         // meant to keep. Reflowing an ASCII table destroys its only meaning.
-        let is_pre = line.starts_with("    ")
-            || line.starts_with('\t')
-            || looks_like_ascii_art(line);
+        let is_pre =
+            line.starts_with("    ") || line.starts_with('\t') || looks_like_ascii_art(line);
         if current.is_empty() {
             current_pre = is_pre;
         } else if is_pre != current_pre {
@@ -101,8 +111,7 @@ fn looks_like_ascii_art(line: &str) -> bool {
     let art = line
         .chars()
         .filter(|c| {
-            matches!(c, '|' | '+' | '-' | '=' | '_')
-                || ('\u{2500}'..='\u{257f}').contains(c)
+            matches!(c, '|' | '+' | '-' | '=' | '_') || ('\u{2500}'..='\u{257f}').contains(c)
         })
         .count();
     art >= 4 && art * 2 >= line.chars().filter(|c| !c.is_whitespace()).count()
@@ -113,7 +122,9 @@ fn first_line_title(src: &str) -> SafeText {
     src.lines()
         .find(|l| !l.trim().is_empty())
         .filter(|l| l.trim().chars().count() <= 100)
-        .map_or_else(SafeText::empty, |l| SafeText::sanitize(l).collapse_whitespace())
+        .map_or_else(SafeText::empty, |l| {
+            SafeText::sanitize(l).collapse_whitespace()
+        })
 }
 
 /// Split text into spans, turning bare URLs into links.
@@ -134,28 +145,26 @@ fn autolink(
             sanitize.merge(rep);
             spans.push(Span::safe(safe));
         }
-        let end = from
-            .find(|c: char| c.is_whitespace())
-            .unwrap_or(from.len());
+        let end = from.find(|c: char| c.is_whitespace()).unwrap_or(from.len());
         let raw = trim_url_punctuation(&from[..end]);
         rest = &from[raw.len()..];
 
-        match Url::parse(raw).ok().or_else(|| base.and_then(|b| b.join(raw).ok())) {
-            Some(url) => {
-                let id = ids.link();
-                let (safe, rep) = SafeText::sanitize_reported(raw);
-                sanitize.merge(rep);
-                let mut l = LinkRef::new(id, url, safe.clone());
-                l.role = LinkRole::Content;
-                l.score = 0.6;
-                links.push(l);
-                spans.push(Span::safe(safe).with_link(id));
-            }
-            None => {
-                let (safe, rep) = SafeText::sanitize_reported(raw);
-                sanitize.merge(rep);
-                spans.push(Span::safe(safe));
-            }
+        if let Some(url) = Url::parse(raw)
+            .ok()
+            .or_else(|| base.and_then(|b| b.join(raw).ok()))
+        {
+            let id = ids.link();
+            let (safe, rep) = SafeText::sanitize_reported(raw);
+            sanitize.merge(rep);
+            let mut l = LinkRef::new(id, url, safe.clone());
+            l.role = LinkRole::Content;
+            l.score = 0.6;
+            links.push(l);
+            spans.push(Span::safe(safe).with_link(id));
+        } else {
+            let (safe, rep) = SafeText::sanitize_reported(raw);
+            sanitize.merge(rep);
+            spans.push(Span::safe(safe));
         }
     }
 
@@ -171,7 +180,11 @@ fn find_url_start(s: &str) -> Option<usize> {
     for prefix in ["https://", "http://"] {
         if let Some(i) = s.find(prefix) {
             // Must be at a word boundary, so `xhttps://` is not a link.
-            let ok = i == 0 || s[..i].chars().next_back().is_some_and(|c| !c.is_alphanumeric());
+            let ok = i == 0
+                || s[..i]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| !c.is_alphanumeric());
             if ok {
                 return Some(i);
             }
@@ -185,7 +198,10 @@ fn trim_url_punctuation(s: &str) -> &str {
     let mut end = s.len();
     while end > 0 {
         let c = s[..end].chars().next_back().unwrap_or(' ');
-        if matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '>') {
+        if matches!(
+            c,
+            '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}' | '"' | '\'' | '>'
+        ) {
             end -= c.len_utf8();
         } else {
             break;
@@ -196,6 +212,16 @@ fn trim_url_punctuation(s: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn txt(s: &str) -> Document {
@@ -250,7 +276,10 @@ mod tests {
             }
         });
         let code = code.expect("indented block must stay preformatted");
-        assert!(code.contains("        println!()"), "indentation must survive: {code:?}");
+        assert!(
+            code.contains("        println!()"),
+            "indentation must survive: {code:?}"
+        );
     }
 
     #[test]

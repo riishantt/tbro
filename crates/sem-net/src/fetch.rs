@@ -11,6 +11,7 @@ use crate::urls::{check_fetchable, UrlPolicyError};
 use futures_util::StreamExt;
 use sem_config::{Limits, Settings};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -150,7 +151,9 @@ pub struct FetchResponse {
 impl FetchResponse {
     #[must_use]
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.get(&name.to_ascii_lowercase()).map(String::as_str)
+        self.headers
+            .get(&name.to_ascii_lowercase())
+            .map(String::as_str)
     }
 
     #[must_use]
@@ -171,7 +174,9 @@ impl FetchResponse {
             return Some(Duration::from_secs(secs.min(3600)));
         }
         let when = crate::cookies::parse_http_date(v)?;
-        when.duration_since(SystemTime::now()).ok().map(|d| d.min(Duration::from_secs(3600)))
+        when.duration_since(SystemTime::now())
+            .ok()
+            .map(|d| d.min(Duration::from_secs(3600)))
     }
 }
 
@@ -207,6 +212,12 @@ pub enum FetchError {
     NotCached,
     #[error("the connection failed: {0}")]
     Transport(String),
+    #[error("there is no file at {path}")]
+    FileNotFound { path: String },
+    #[error("{path} could not be read: {detail}")]
+    FileUnreadable { path: String, detail: String },
+    #[error("a page on the web may not open local files")]
+    LocalFileFromWeb,
 }
 
 impl FetchError {
@@ -214,9 +225,18 @@ impl FetchError {
     #[must_use]
     pub fn advice(&self) -> &'static str {
         match self {
-            Self::Dns { .. } => {
-                "Check the address for a typo, and check that you are online."
+            Self::FileNotFound { .. } => {
+                "Check the path. A relative path is resolved from the directory the browser \
+                 was started in."
             }
+            Self::FileUnreadable { .. } => {
+                "The file is there but could not be read. Check its permissions."
+            }
+            Self::LocalFileFromWeb => {
+                "Only something you type yourself can open a local file. A page cannot ask \
+                 for one, because that is how a remote page would read your disk."
+            }
+            Self::Dns { .. } => "Check the address for a typo, and check that you are online.",
             Self::Connect { .. } => {
                 "The server did not accept the connection. It may be down, or blocked by a \
                  network you are on."
@@ -233,7 +253,9 @@ impl FetchError {
             Self::TooLarge { .. } | Self::DecompressionBomb { .. } => {
                 "The response was too large to load safely. Press d to download it instead."
             }
-            Self::Blocked => "The content filter stopped this request. Adjust filtering in settings.",
+            Self::Blocked => {
+                "The content filter stopped this request. Adjust filtering in settings."
+            }
             Self::Cancelled => "You cancelled this request.",
             Self::NotCached => "Nothing is saved for this page, and the network was not used.",
             Self::Policy(_) => "This browser does not open that kind of address.",
@@ -261,7 +283,9 @@ pub struct HttpClient {
 
 impl std::fmt::Debug for HttpClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HttpClient").field("limits", &self.limits).finish_non_exhaustive()
+        f.debug_struct("HttpClient")
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
     }
 }
 
@@ -315,8 +339,17 @@ impl HttpClient {
     ) -> Result<FetchResponse, FetchError> {
         check_fetchable(&req.url)?;
 
+        // A local file is not a request at all: no redirects, no cookies, no cache, no
+        // filter list. Handling it here is what keeps all of that machinery from applying
+        // to something that never leaves the machine.
+        if req.url.scheme() == "file" {
+            return self.read_file(&req, &mut progress);
+        }
+
         // The content filter runs before anything is sent.
-        let verdict = self.filter.check(&req.url, req.referrer.as_ref(), req.resource);
+        let verdict = self
+            .filter
+            .check(&req.url, req.referrer.as_ref(), req.resource);
         if verdict.blocked {
             return Err(FetchError::Blocked);
         }
@@ -355,8 +388,16 @@ impl HttpClient {
             check_fetchable(&current)?;
             progress(Progress::Connecting(current.clone()));
 
-            let response =
-                self.send_one(&current, method, body.as_deref(), &req, cancel, &mut progress).await?;
+            let response = self
+                .send_one(
+                    &current,
+                    method,
+                    body.as_deref(),
+                    &req,
+                    cancel,
+                    &mut progress,
+                )
+                .await?;
 
             // 3xx: work out where to go next.
             if (300..400).contains(&response.status) {
@@ -367,18 +408,25 @@ impl HttpClient {
                     return Ok(response);
                 };
                 if hop == self.limits.max_redirects {
-                    return Err(FetchError::TooManyRedirects { count: self.limits.max_redirects });
+                    return Err(FetchError::TooManyRedirects {
+                        count: self.limits.max_redirects,
+                    });
                 }
                 let key = crate::urls::normalize_for_key(&next);
                 if seen.contains(&key) {
-                    return Err(FetchError::RedirectLoop { url: next.to_string() });
+                    return Err(FetchError::RedirectLoop {
+                        url: next.to_string(),
+                    });
                 }
                 seen.push(key);
-                progress(Progress::Redirecting { from: current.clone(), to: next.clone() });
+                progress(Progress::Redirecting {
+                    from: current.clone(),
+                    to: next.clone(),
+                });
                 redirects.push(current.clone());
 
                 // 303, and 301/302 in practice, downgrade POST to GET and drop the body.
-                if matches!(response.status, 301 | 302 | 303) && method == Method::Post {
+                if matches!(response.status, 301..=303) && method == Method::Post {
                     method = Method::Get;
                     body = None;
                 }
@@ -391,7 +439,9 @@ impl HttpClient {
             return Ok(response);
         }
 
-        Err(FetchError::TooManyRedirects { count: self.limits.max_redirects })
+        Err(FetchError::TooManyRedirects {
+            count: self.limits.max_redirects,
+        })
     }
 
     /// One hop: build headers, send, stream the body under the guards, store cookies.
@@ -420,15 +470,14 @@ impl HttpClient {
         // Per-host concurrency cap: this is a user agent, not a crawler.
         let sem = {
             let mut slots = self.host_slots.lock().await;
-            Arc::clone(
-                slots
-                    .entry(host.clone())
-                    .or_insert_with(|| {
-                        Arc::new(Semaphore::new(self.limits.max_concurrent_per_host as usize))
-                    }),
-            )
+            Arc::clone(slots.entry(host.clone()).or_insert_with(|| {
+                Arc::new(Semaphore::new(self.limits.max_concurrent_per_host as usize))
+            }))
         };
-        let _permit = sem.acquire().await.map_err(|e| FetchError::Transport(e.to_string()))?;
+        let _permit = sem
+            .acquire()
+            .await
+            .map_err(|e| FetchError::Transport(e.to_string()))?;
 
         let mut builder = match method {
             Method::Get => self.inner.get(url.clone()),
@@ -469,7 +518,8 @@ impl HttpClient {
         }
 
         // Conditional request when we have something to revalidate.
-        if method == Method::Get && matches!(req.cache_mode, CacheMode::Normal | CacheMode::Reload) {
+        if method == Method::Get && matches!(req.cache_mode, CacheMode::Normal | CacheMode::Reload)
+        {
             let cache = self.cache.lock().await;
             if let Some(entry) = cache.peek(url) {
                 if let Some(etag) = &entry.etag {
@@ -498,7 +548,10 @@ impl HttpClient {
         }
 
         cancel.check()?;
-        let resp = builder.send().await.map_err(|e| classify_error(&e, &host, &self.limits))?;
+        let resp = builder
+            .send()
+            .await
+            .map_err(|e| classify_error(&e, &host, &self.limits))?;
 
         let status = resp.status().as_u16();
         let mut headers = HashMap::new();
@@ -561,11 +614,14 @@ impl HttpClient {
 
         // Stream the body under both size guards.
         let declared_len = resp.content_length();
-        let compressed_hint: Option<u64> =
-            headers.get("content-length").and_then(|v| v.parse::<u64>().ok());
+        let compressed_hint: Option<u64> = headers
+            .get("content-length")
+            .and_then(|v| v.parse::<u64>().ok());
         let mut body = Vec::with_capacity(
-            declared_len.unwrap_or(16 * 1024).min(self.limits.max_response_bytes).min(1 << 20)
-                as usize,
+            declared_len
+                .unwrap_or(16 * 1024)
+                .min(self.limits.max_response_bytes)
+                .min(1 << 20) as usize,
         );
         let mut truncated = false;
         let mut stream = resp.bytes_stream();
@@ -579,7 +635,10 @@ impl HttpClient {
                 break;
             }
             body.extend_from_slice(&chunk);
-            progress(Progress::Receiving { bytes: body.len() as u64, total: declared_len });
+            progress(Progress::Receiving {
+                bytes: body.len() as u64,
+                total: declared_len,
+            });
 
             // Decompression-bomb guard: a body that has already expanded far past its
             // declared compressed length is not a page anyone meant to send.
@@ -595,7 +654,9 @@ impl HttpClient {
                 }
             }
         }
-        progress(Progress::Done { bytes: body.len() as u64 });
+        progress(Progress::Done {
+            bytes: body.len() as u64,
+        });
 
         if truncated && body.len() as u64 >= self.limits.max_response_bytes {
             // Truncation is reported, not silently accepted — the adapter marks the page
@@ -625,7 +686,10 @@ impl HttpClient {
                     size: body.len() as u64,
                     must_revalidate: cc
                         .is_some_and(|c| crate::cache::CacheControl::parse(c).no_cache),
-                    headers: headers.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                    headers: headers
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect(),
                 };
                 let mut cache = self.cache.lock().await;
                 cache.put(url, entry, &body);
@@ -673,6 +737,80 @@ impl std::fmt::Debug for StreamingResponse {
 }
 
 impl HttpClient {
+    /// Read a `file:` URL from disk.
+    ///
+    /// Synchronous on purpose: the read is bounded by `max_response_bytes` and blocks on
+    /// nothing but the disk, so `spawn_blocking` would buy a task switch and no latency.
+    fn read_file(
+        &self,
+        req: &FetchRequest,
+        progress: &mut impl FnMut(Progress),
+    ) -> Result<FetchResponse, FetchError> {
+        // §23: only something the user typed may open a local file. Were a subresource
+        // allowed to, an `<img src="file:///etc/passwd">` on a web page would become a
+        // read of the user's disk whose success or failure the page can observe.
+        if !req.top_level {
+            return Err(FetchError::LocalFileFromWeb);
+        }
+        if let Some(referrer) = &req.referrer {
+            if matches!(referrer.scheme(), "http" | "https") {
+                return Err(FetchError::LocalFileFromWeb);
+            }
+        }
+
+        let path = req
+            .url
+            .to_file_path()
+            .map_err(|()| FetchError::FileNotFound {
+                path: req.url.to_string(),
+            })?;
+        progress(Progress::Connecting(req.url.clone()));
+
+        let meta = std::fs::metadata(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                FetchError::FileNotFound {
+                    path: path.display().to_string(),
+                }
+            } else {
+                FetchError::FileUnreadable {
+                    path: path.display().to_string(),
+                    detail: e.to_string(),
+                }
+            }
+        })?;
+
+        // A directory is a legitimate thing to point at, and an empty page would be a lie
+        // about what is there. Listing it is the honest answer (§7).
+        if meta.is_dir() {
+            // The listing's own URL must end in a slash, or every relative link in it
+            // resolves against the *parent*: from `/docs/pdf`, `a.pdf` would become
+            // `/docs/a.pdf`. A web server answers this with a redirect; here the response
+            // simply reports the corrected URL, which is what `url` is for.
+            let url = directory_url(&req.url);
+            let body = directory_listing(&path, &url);
+            return Ok(local_response(&url, body, "text/html; charset=utf-8"));
+        }
+
+        if meta.len() > self.limits.max_response_bytes {
+            return Err(FetchError::TooLarge {
+                limit: self.limits.max_response_bytes,
+            });
+        }
+
+        let body = std::fs::read(&path).map_err(|e| FetchError::FileUnreadable {
+            path: path.display().to_string(),
+            detail: e.to_string(),
+        })?;
+        progress(Progress::Done {
+            bytes: body.len() as u64,
+        });
+
+        // The extension is all the type information a filesystem offers, and `crate::mime`
+        // sniffs the bytes afterwards regardless — which is what catches a `.txt` that is
+        // really a PDF.
+        Ok(local_response(&req.url, body, mime_for_path(&path)))
+    }
+
     /// Open a response for streaming, following redirects but not reading the body.
     pub async fn raw_stream(
         &self,
@@ -704,8 +842,10 @@ impl HttpClient {
                 }
             }
 
-            let resp =
-                builder.send().await.map_err(|e| classify_error(&e, &host, &self.limits))?;
+            let resp = builder
+                .send()
+                .await
+                .map_err(|e| classify_error(&e, &host, &self.limits))?;
             let status = resp.status().as_u16();
 
             {
@@ -718,10 +858,11 @@ impl HttpClient {
             }
 
             if (300..400).contains(&status) {
-                let Some(location) =
-                    resp.headers().get("location").and_then(|v| v.to_str().ok())
+                let Some(location) = resp.headers().get("location").and_then(|v| v.to_str().ok())
                 else {
-                    return Err(FetchError::Transport(format!("{status} without a Location")));
+                    return Err(FetchError::Transport(format!(
+                        "{status} without a Location"
+                    )));
                 };
                 let Ok(next) = current.join(location) else {
                     return Err(FetchError::Transport("invalid redirect target".into()));
@@ -733,7 +874,9 @@ impl HttpClient {
                 }
                 let key = crate::urls::normalize_for_key(&next);
                 if seen.contains(&key) {
-                    return Err(FetchError::RedirectLoop { url: next.to_string() });
+                    return Err(FetchError::RedirectLoop {
+                        url: next.to_string(),
+                    });
                 }
                 seen.push(key);
                 current = next;
@@ -741,7 +884,10 @@ impl HttpClient {
             }
 
             let header = |name: &str| -> Option<String> {
-                resp.headers().get(name).and_then(|v| v.to_str().ok()).map(str::to_string)
+                resp.headers()
+                    .get(name)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string)
             };
             let content_length = resp.content_length();
             let content_type = header("content-type");
@@ -755,8 +901,133 @@ impl HttpClient {
                 stream: Box::pin(resp.bytes_stream()),
             });
         }
-        Err(FetchError::TooManyRedirects { count: self.limits.max_redirects })
+        Err(FetchError::TooManyRedirects {
+            count: self.limits.max_redirects,
+        })
     }
+}
+
+/// A response that never touched the network.
+fn local_response(url: &Url, body: Vec<u8>, content_type: &str) -> FetchResponse {
+    let mut headers = HashMap::new();
+    headers.insert("content-type".into(), content_type.to_string());
+    headers.insert("content-length".into(), body.len().to_string());
+    FetchResponse {
+        url: url.clone(),
+        status: 200,
+        headers,
+        body,
+        from_cache: false,
+        redirects: Vec::new(),
+        blocked_requests: 0,
+        // Not transport security: there was no transport. Reporting `true` would put a
+        // lock in the title bar for a file that anyone with the disk can rewrite.
+        secure: false,
+        truncated: false,
+    }
+}
+
+/// A file's likely content type, from its extension alone.
+///
+/// Only the types the browser has an adapter for are named. Everything else stays
+/// `application/octet-stream` so `crate::mime` sniffs the bytes instead of trusting a
+/// name that anyone can choose.
+fn mime_for_path(path: &std::path::Path) -> &'static str {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "html" | "htm" | "xhtml" => "text/html; charset=utf-8",
+        "pdf" => "application/pdf",
+        "md" | "markdown" => "text/markdown; charset=utf-8",
+        "txt" | "text" | "log" => "text/plain; charset=utf-8",
+        "xml" | "rss" | "atom" => "application/xml; charset=utf-8",
+        "json" => "application/json; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The same URL with a trailing slash, so relative links resolve inside the directory.
+fn directory_url(url: &Url) -> Url {
+    if url.path().ends_with('/') {
+        return url.clone();
+    }
+    let mut with_slash = url.clone();
+    with_slash.set_path(&format!("{}/", url.path()));
+    with_slash
+}
+
+/// Render a directory as a page of links.
+///
+/// Filenames are HTML-escaped rather than sanitized: a name can contain anything at all,
+/// including markup, and it reaches the HTML parser from here. The sanitizer runs later,
+/// on the parsed text; escaping is what stops a filename from becoming an element.
+fn directory_listing(dir: &std::path::Path, url: &Url) -> Vec<u8> {
+    let mut entries: Vec<(bool, String)> = std::fs::read_dir(dir)
+        .map(|read| {
+            read.flatten()
+                .map(|e| {
+                    let is_dir = e.file_type().is_ok_and(|t| t.is_dir());
+                    (is_dir, e.file_name().to_string_lossy().into_owned())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    // Directories first, then names, so the shape of the tree is visible at a glance.
+    entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+
+    let shown_dir = escape_html(&dir.display().to_string());
+    let mut html = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>{shown_dir}</title>\
+         </head><body><h1>{shown_dir}</h1><ul>"
+    );
+    if url.path() != "/" {
+        html.push_str("<li><a href=\"..\">../ (parent directory)</a></li>");
+    }
+    for (is_dir, name) in entries {
+        let href = escape_html(&percent_encode_segment(&name));
+        let shown = escape_html(&name);
+        let slash = if is_dir { "/" } else { "" };
+        let _ = write!(
+            html,
+            "<li><a href=\"{href}{slash}\">{shown}{slash}</a></li>"
+        );
+    }
+    html.push_str("</ul></body></html>");
+    html.into_bytes()
+}
+
+fn escape_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// Percent-encode one path segment, so a filename containing `?` or `#` still resolves.
+fn percent_encode_segment(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for byte in s.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char);
+            }
+            _ => {
+                let _ = write!(out, "%{byte:02X}");
+            }
+        }
+    }
+    out
 }
 
 fn cached_response(url: &Url, entry: &CacheEntry, body: Vec<u8>) -> FetchResponse {
@@ -780,12 +1051,16 @@ fn cached_response(url: &Url, entry: &CacheEntry, body: Vec<u8>) -> FetchRespons
 /// Turn a transport error into something a user can act on.
 fn classify_error(e: &reqwest::Error, host: &str, limits: &Limits) -> FetchError {
     if e.is_timeout() {
-        return FetchError::Timeout { seconds: limits.total_timeout_secs };
+        return FetchError::Timeout {
+            seconds: limits.total_timeout_secs,
+        };
     }
     let text = e.to_string();
     let lower = text.to_ascii_lowercase();
     if lower.contains("dns") || lower.contains("name or service") || lower.contains("nodename") {
-        return FetchError::Dns { host: host.to_string() };
+        return FetchError::Dns {
+            host: host.to_string(),
+        };
     }
     if lower.contains("certificate")
         || lower.contains("tls")
@@ -799,16 +1074,31 @@ fn classify_error(e: &reqwest::Error, host: &str, limits: &Limits) -> FetchError
             detail = s.to_string();
             src = s.source();
         }
-        return FetchError::Tls { host: host.to_string(), detail };
+        return FetchError::Tls {
+            host: host.to_string(),
+            detail,
+        };
     }
     if e.is_connect() {
-        return FetchError::Connect { host: host.to_string() };
+        return FetchError::Connect {
+            host: host.to_string(),
+        };
     }
     FetchError::Transport(text)
 }
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -834,12 +1124,18 @@ mod tests {
         let errors = [
             FetchError::Dns { host: "a".into() },
             FetchError::Connect { host: "a".into() },
-            FetchError::Tls { host: "a".into(), detail: "expired".into() },
+            FetchError::Tls {
+                host: "a".into(),
+                detail: "expired".into(),
+            },
             FetchError::Timeout { seconds: 60 },
             FetchError::TooManyRedirects { count: 10 },
             FetchError::RedirectLoop { url: "a".into() },
             FetchError::TooLarge { limit: 1 },
-            FetchError::DecompressionBomb { ratio: 500, limit: 20 },
+            FetchError::DecompressionBomb {
+                ratio: 500,
+                limit: 20,
+            },
             FetchError::Blocked,
             FetchError::Cancelled,
             FetchError::NotCached,
@@ -853,9 +1149,14 @@ mod tests {
 
     #[test]
     fn error_messages_are_plain_language() {
-        let e = FetchError::Dns { host: "example.test".into() };
+        let e = FetchError::Dns {
+            host: "example.test".into(),
+        };
         assert_eq!(e.to_string(), "could not find the server example.test");
-        let e = FetchError::DecompressionBomb { ratio: 500, limit: 20 };
+        let e = FetchError::DecompressionBomb {
+            ratio: 500,
+            limit: 20,
+        };
         assert!(e.to_string().contains("decompression bomb"));
     }
 
@@ -890,7 +1191,11 @@ mod tests {
         assert!(g.top_level);
         assert_eq!(g.resource, ResourceType::Document);
 
-        let p = FetchRequest::post(u.clone(), b"a=1".to_vec(), "application/x-www-form-urlencoded".into());
+        let p = FetchRequest::post(
+            u.clone(),
+            b"a=1".to_vec(),
+            "application/x-www-form-urlencoded".into(),
+        );
         assert_eq!(p.method, Method::Post);
         assert_eq!(p.body.as_deref(), Some(&b"a=1"[..]));
 
@@ -923,5 +1228,215 @@ mod tests {
         assert_eq!(Method::Get.as_str(), "GET");
         assert_eq!(Method::Post.as_str(), "POST");
         assert_eq!(Method::Head.as_str(), "HEAD");
+    }
+
+    // --- file: ------------------------------------------------------------
+
+    fn local_client() -> HttpClient {
+        let settings = Settings::default();
+        HttpClient::new(
+            &settings,
+            CookieJar::new(settings.cookies),
+            HttpCache::disabled(),
+            ContentFilter::disabled(),
+        )
+        .expect("a client with no cache and no filter needs nothing from the disk")
+    }
+
+    fn file_request(path: &std::path::Path) -> FetchRequest {
+        FetchRequest::get(Url::from_file_path(path).expect("an absolute path"))
+    }
+
+    #[tokio::test]
+    async fn a_local_file_is_read_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let page = dir.path().join("page.html");
+        std::fs::write(&page, b"<h1>local</h1>").unwrap();
+
+        let client = local_client();
+        let response = client
+            .fetch(file_request(&page), &Cancel::new(), |_| {})
+            .await
+            .expect("the file is there");
+
+        assert_eq!(response.status, 200);
+        assert_eq!(response.body, b"<h1>local</h1>");
+        assert_eq!(response.content_type(), Some("text/html; charset=utf-8"));
+        assert!(
+            !response.secure,
+            "a file has no transport, so it has no transport security"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_says_so_by_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let client = local_client();
+        let missing = dir.path().join("nowhere.html");
+
+        let err = client
+            .fetch(file_request(&missing), &Cancel::new(), |_| {})
+            .await
+            .expect_err("there is no such file");
+        assert!(
+            matches!(&err, FetchError::FileNotFound { path } if path.contains("nowhere.html")),
+            "got {err:?}"
+        );
+        assert!(!err.advice().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_web_page_cannot_read_a_local_file() {
+        // The attack: a remote page embeds `file:///etc/passwd` as an image, and learns
+        // from whether it loaded — and from its size — what is on the user's disk.
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, b"private").unwrap();
+        let client = local_client();
+
+        let mut subresource = file_request(&secret);
+        subresource.top_level = false;
+        subresource.resource = ResourceType::Image;
+        assert!(matches!(
+            client
+                .fetch(subresource, &Cancel::new(), |_| {})
+                .await
+                .expect_err("a subresource may not read a file"),
+            FetchError::LocalFileFromWeb
+        ));
+
+        // And not by navigation from a web page either, which would leak it into a link.
+        let mut from_web = file_request(&secret);
+        from_web.referrer = Url::parse("https://evil.test/page").ok();
+        assert!(matches!(
+            client
+                .fetch(from_web, &Cancel::new(), |_| {})
+                .await
+                .expect_err("a web page may not navigate to a file"),
+            FetchError::LocalFileFromWeb
+        ));
+
+        // A local page linking to another local file is fine: neither came from the web.
+        let mut from_file = file_request(&secret);
+        from_file.referrer = Url::from_file_path(dir.path().join("index.html")).ok();
+        assert!(client
+            .fetch(from_file, &Cancel::new(), |_| {})
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_file_past_the_size_limit_is_refused_before_it_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.bin");
+        std::fs::write(&big, vec![b'x'; 4096]).unwrap();
+
+        let mut settings = Settings::default();
+        settings.limits.max_response_bytes = 1024;
+        let client = HttpClient::new(
+            &settings,
+            CookieJar::new(settings.cookies),
+            HttpCache::disabled(),
+            ContentFilter::disabled(),
+        )
+        .unwrap();
+
+        assert!(matches!(
+            client
+                .fetch(file_request(&big), &Cancel::new(), |_| {})
+                .await
+                .expect_err("past the limit"),
+            FetchError::TooLarge { limit: 1024 }
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_directory_is_listed_rather_than_shown_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("b.html"), b"b").unwrap();
+        std::fs::create_dir(dir.path().join("a-dir")).unwrap();
+        let client = local_client();
+
+        let response = client
+            .fetch(file_request(dir.path()), &Cancel::new(), |_| {})
+            .await
+            .expect("a directory is a thing to look at");
+        let body = String::from_utf8(response.body).unwrap();
+
+        assert!(body.contains("a-dir/"), "{body}");
+        assert!(body.contains("b.html"), "{body}");
+        // Directories sort first, so the shape of the tree is visible at a glance.
+        assert!(body.find("a-dir").unwrap() < body.find("b.html").unwrap());
+
+        // The reported URL ends in a slash. Without it every relative link in the listing
+        // resolves against the parent directory, and each entry points at a sibling of the
+        // directory rather than at its contents.
+        assert!(response.url.path().ends_with('/'), "{}", response.url);
+        // Compared without `canonicalize`, because the request URL was built from the
+        // path as given: on macOS a temp dir is `/var/…` before canonicalization and
+        // `/private/var/…` after, and that difference is not what this test is about.
+        assert_eq!(
+            response.url.join("b.html").unwrap().to_file_path().unwrap(),
+            dir.path().join("b.html"),
+            "a relative link must resolve inside the directory"
+        );
+    }
+
+    #[test]
+    fn a_directory_url_gains_exactly_one_trailing_slash() {
+        let bare = Url::parse("file:///docs/pdf").unwrap();
+        assert_eq!(directory_url(&bare).path(), "/docs/pdf/");
+        let slashed = Url::parse("file:///docs/pdf/").unwrap();
+        assert_eq!(directory_url(&slashed).path(), "/docs/pdf/");
+    }
+
+    #[test]
+    fn a_filename_cannot_smuggle_markup_into_the_listing() {
+        // A filename may contain anything, and it reaches the HTML parser from here.
+        let url = Url::parse("file:///tmp/x").unwrap();
+        let listing = String::from_utf8(directory_listing(
+            std::path::Path::new("/tmp/does-not-exist-for-this-test"),
+            &url,
+        ))
+        .unwrap();
+        assert!(listing.contains("<ul>"), "still a page: {listing}");
+
+        assert_eq!(
+            escape_html("<script>x</script>"),
+            "&lt;script&gt;x&lt;/script&gt;"
+        );
+        assert_eq!(escape_html("a\"b'c&d"), "a&quot;b&#39;c&amp;d");
+        assert_eq!(percent_encode_segment("a b#c?d"), "a%20b%23c%3Fd");
+        assert_eq!(
+            percent_encode_segment("plain-name_1.txt"),
+            "plain-name_1.txt"
+        );
+    }
+
+    #[test]
+    fn extensions_map_to_the_adapters_that_exist() {
+        use std::path::Path;
+        assert_eq!(
+            mime_for_path(Path::new("a.html")),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(
+            mime_for_path(Path::new("a.HTM")),
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(mime_for_path(Path::new("a.pdf")), "application/pdf");
+        assert_eq!(
+            mime_for_path(Path::new("a.md")),
+            "text/markdown; charset=utf-8"
+        );
+        // Unknown means "sniff the bytes", not "guess".
+        assert_eq!(
+            mime_for_path(Path::new("a.zip")),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            mime_for_path(Path::new("no-extension")),
+            "application/octet-stream"
+        );
     }
 }

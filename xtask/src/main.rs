@@ -27,6 +27,7 @@ fn main() -> Result<()> {
         "memory-bench" => memory_bench(&rest),
         "fetch-fixture" => fetch_fixture(&rest),
         "extract" => extract(&rest),
+        "fuzz-corpus" => fuzz_corpus(),
         "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -45,15 +46,15 @@ fn print_help() {
          classify-report        Classify every labelled fixture and print a confusion matrix.\n\
          memory-bench [name]    Report peak RSS for a fixture against the 40 MB budget.\n\
          fetch-fixture <url>    Freeze a live page into fixtures/ for offline testing.\n\
-         extract <file> [url]   Run the full pipeline over a file and print what it found."
+         extract <file> [url]   Run the full pipeline over a file and print what it found.\n\
+         fuzz-corpus            Seed fuzz/corpus/ from the fixtures (§23.6)."
     );
 }
 
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().map_or_else(
-        || PathBuf::from("."),
-        Path::to_path_buf,
-    )
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
 fn fixtures() -> PathBuf {
@@ -83,6 +84,10 @@ fn labels() -> BTreeMap<&'static str, PagePattern> {
         ("html/hostile.html", PagePattern::Article),
         ("feeds/blog.xml", PagePattern::Feed),
         ("text/notes.md", PagePattern::Article),
+        // §7.2: a PDF is a document, full stop — including a scan, which is a document
+        // that happens to have nothing extractable in it.
+        ("pdf/article.pdf", PagePattern::Document),
+        ("pdf/scanned.pdf", PagePattern::Document),
     ])
 }
 
@@ -97,8 +102,8 @@ fn classify_report() -> Result<()> {
 
     for (name, want) in &expected {
         let path = fixtures().join(name);
-        let bytes = std::fs::read(&path)
-            .with_context(|| format!("could not read {}", path.display()))?;
+        let bytes =
+            std::fs::read(&path).with_context(|| format!("could not read {}", path.display()))?;
         let content_type = content_type_for(name);
         let url = url::Url::parse(&format!("https://fixture.test/{name}"))?;
 
@@ -115,7 +120,10 @@ fn classify_report() -> Result<()> {
     }
 
     println!("Classification report over {total} labelled fixtures\n");
-    println!("{:<28} {:<14} {:<14} {:>6}  {}", "fixture", "expected", "got", "conf", "");
+    println!(
+        "{:<28} {:<14} {:<14} {:>6}  ",
+        "fixture", "expected", "got", "conf"
+    );
     println!("{}", "-".repeat(72));
     for (name, want, got, confidence) in &rows {
         let mark = if want == got { "ok" } else { "MISMATCH" };
@@ -210,10 +218,16 @@ fn memory_bench(args: &[String]) -> Result<()> {
     println!("  baseline RSS      {:>10}", human(baseline));
 
     let path = fixtures().join(target);
-    let bytes = std::fs::read(&path).with_context(|| format!("could not read {}", path.display()))?;
+    let bytes =
+        std::fs::read(&path).with_context(|| format!("could not read {}", path.display()))?;
     let url = url::Url::parse(&format!("https://fixture.test/{target}"))?;
 
-    let parsed = sem_engine::parse_response(&bytes, Some(&url), Some(content_type_for(target)), &settings);
+    let parsed = sem_engine::parse_response(
+        &bytes,
+        Some(&url),
+        Some(content_type_for(target)),
+        &settings,
+    );
     let doc = parsed.document;
     let after_parse = peak_rss_bytes();
     println!("  after parse       {:>10}", human(after_parse));
@@ -225,8 +239,10 @@ fn memory_bench(args: &[String]) -> Result<()> {
         direction: doc.direction,
         bidi: true,
         show_all: false,
+        image_width: 80,
         max_image_rows: 20,
         images: false,
+        cell_px: sem_ui::render::DEFAULT_CELL_PX,
     };
     let rows = cache.layout(&doc, &opts).len();
     let after_layout = peak_rss_bytes();
@@ -345,8 +361,7 @@ fn fetch_fixture(args: &[String]) -> Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&path, &body)
-        .with_context(|| format!("could not write {}", path.display()))?;
+    std::fs::write(&path, &body).with_context(|| format!("could not write {}", path.display()))?;
 
     // §28.1 wants headers as well as the body, so replays are faithful.
     let meta_path = path.with_extension("headers.json");
@@ -367,23 +382,38 @@ fn extract(args: &[String]) -> Result<()> {
     let Some(file) = args.first() else {
         bail!("usage: cargo xtask extract <file> [url]");
     };
-    let url_text = args.get(1).cloned().unwrap_or_else(|| "https://fixture.test/page".into());
+    let url_text = args
+        .get(1)
+        .cloned()
+        .unwrap_or_else(|| "https://fixture.test/page".into());
     let url = url::Url::parse(&url_text)?;
     let bytes = std::fs::read(file).with_context(|| format!("could not read {file}"))?;
 
     let settings = Settings::default();
-    let parsed = sem_engine::parse_response(&bytes, Some(&url), Some(content_type_for(file)), &settings);
+    let parsed =
+        sem_engine::parse_response(&bytes, Some(&url), Some(content_type_for(file)), &settings);
     let doc = &parsed.document;
 
     println!("adapter     {}", parsed.adapter.label());
-    println!("pattern     {} ({:.0}% confidence)", doc.pattern.badge(), parsed.classification.pattern_confidence * 100.0);
+    println!(
+        "pattern     {} ({:.0}% confidence)",
+        doc.pattern.badge(),
+        parsed.classification.pattern_confidence * 100.0
+    );
     println!("status      {}", doc.status.label());
     println!("title       {}", doc.display_title());
     println!("words       {}", doc.word_count());
     println!("nodes       {}", doc.node_count());
-    println!("links       {} ({} hidden)", doc.links.len(), doc.links.hidden_count());
+    println!(
+        "links       {} ({} hidden)",
+        doc.links.len(),
+        doc.links.hidden_count()
+    );
     println!("forms       {}", doc.forms.len());
-    println!("extraction  {:.0}%", doc.capabilities.extraction_confidence * 100.0);
+    println!(
+        "extraction  {:.0}%",
+        doc.capabilities.extraction_confidence * 100.0
+    );
 
     if !doc.filter.is_empty() {
         println!("\nfiltered:");
@@ -421,4 +451,123 @@ fn extract(args: &[String]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// fuzz-corpus
+// ---------------------------------------------------------------------------
+
+/// Seed each fuzz target's corpus from the fixtures (§23.6).
+///
+/// A fuzzer that starts from nothing spends its first hours rediscovering that HTML has
+/// angle brackets. Starting from real pages — including the hostile one — means the first
+/// mutation is already inside the interesting part of the input space.
+fn fuzz_corpus() -> Result<()> {
+    let corpus = root().join("fuzz").join("corpus");
+    let html: Vec<PathBuf> = read_dir_sorted(&fixtures().join("html"))?;
+    let feeds: Vec<PathBuf> = read_dir_sorted(&fixtures().join("feeds"))?;
+    let text: Vec<PathBuf> = read_dir_sorted(&fixtures().join("text"))?;
+    let pdfs: Vec<PathBuf> = read_dir_sorted(&fixtures().join("pdf")).unwrap_or_default();
+
+    let mut written = 0;
+    // The HTML targets get every page; the sanitizer gets them too, because the strings it
+    // has to survive are exactly the ones that live in markup.
+    for target in ["html", "extract", "sanitizer"] {
+        written += seed(&corpus.join(target), &html, None)?;
+    }
+    written += seed(&corpus.join("pdf"), &pdfs, None)?;
+
+    // The `document` target reads its first byte as an adapter selector, so each seed is
+    // written three times, once per adapter.
+    let doc_dir = corpus.join("document");
+    for (selector, files) in [(0u8, &text), (1u8, &text), (2u8, &feeds)] {
+        written += seed(&doc_dir, files, Some(selector))?;
+    }
+
+    // The two line-oriented targets have no fixture files; their seeds are the shapes that
+    // are known to be hard, written out here so they are versioned like everything else.
+    written += seed_lines(
+        &corpus.join("url"),
+        &[
+            "https://example.com/path?q=1#frag",
+            "http://user:pass@例え.テスト/",
+            "javascript:alert(1)",
+            "data:text/html,<script>x</script>",
+            "file:///etc/passwd",
+            "//protocol-relative.test/x",
+            "localhost:8080",
+            "192.168.0.1:9000/admin",
+            "~/notes.md",
+            "../../../../etc/hosts",
+            "C:\\Users\\me\\notes.md",
+            "https://xn--80ak6aa92e.com/",
+            "rust ownership rules",
+            "https://[::1]:8080/",
+        ],
+    )?;
+    written += seed_lines(
+        &corpus.join("cookies"),
+        &[
+            "id=1; Domain=example.com; Path=/; Secure; HttpOnly; SameSite=Lax",
+            "id=1; Domain=.sub.example.com; Max-Age=0",
+            "id=1; Domain=com",
+            "id=1; Expires=Wed, 21 Oct 2015 07:28:00 GMT",
+            "id=1; Expires=Thursday, 01-Jan-70 00:00:00 GMT",
+            "__Host-id=1; Path=/; Secure",
+            "__Secure-id=1; Domain=example.com",
+            "=novalue",
+            "id=",
+            "id=1; SameSite=None",
+        ],
+    )?;
+
+    println!("seeded {written} corpus files under {}", corpus.display());
+    println!("run one with:  cargo +nightly fuzz run <target>");
+    Ok(())
+}
+
+fn read_dir_sorted(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("could not read {}", dir.display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Copy files into a corpus directory, optionally prefixed with a selector byte.
+fn seed(dir: &Path, files: &[PathBuf], selector: Option<u8>) -> Result<usize> {
+    if files.is_empty() {
+        return Ok(0);
+    }
+    std::fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
+    let mut written = 0;
+    for file in files {
+        let stem = file
+            .file_name()
+            .map_or_else(|| "seed".into(), |n| n.to_string_lossy().into_owned());
+        let mut bytes = Vec::new();
+        let name = match selector {
+            Some(byte) => {
+                bytes.push(byte);
+                format!("{byte}-{stem}")
+            }
+            None => stem,
+        };
+        bytes.extend_from_slice(&std::fs::read(file)?);
+        std::fs::write(dir.join(name), bytes)?;
+        written += 1;
+    }
+    Ok(written)
+}
+
+/// Write one corpus file per line of input.
+fn seed_lines(dir: &Path, lines: &[&str]) -> Result<usize> {
+    std::fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
+    for (i, line) in lines.iter().enumerate() {
+        std::fs::write(dir.join(format!("seed-{i:02}")), line.as_bytes())?;
+    }
+    Ok(lines.len())
 }

@@ -28,7 +28,13 @@ impl ContentKind {
     pub const fn is_renderable(self) -> bool {
         matches!(
             self,
-            Self::Html | Self::Xml | Self::Markdown | Self::PlainText | Self::Feed | Self::Json | Self::Pdf
+            Self::Html
+                | Self::Xml
+                | Self::Markdown
+                | Self::PlainText
+                | Self::Feed
+                | Self::Json
+                | Self::Pdf
         )
     }
 
@@ -105,7 +111,11 @@ pub fn detect(declared: Option<&str>, bytes: &[u8], url_path: &str) -> ContentKi
         }
         "application/json" | "text/json" => return ContentKind::Json,
         "text/xml" | "application/xml" => {
-            return if looks_like_feed(bytes) { ContentKind::Feed } else { ContentKind::Xml }
+            return if looks_like_feed(bytes) {
+                ContentKind::Feed
+            } else {
+                ContentKind::Xml
+            }
         }
         "text/plain" => {
             // Servers frequently mislabel HTML as text/plain.
@@ -131,7 +141,10 @@ pub fn detect(declared: Option<&str>, bytes: &[u8], url_path: &str) -> ContentKi
     }
     if matches!(
         essence,
-        "application/zip" | "application/gzip" | "application/x-tar" | "application/x-7z-compressed"
+        "application/zip"
+            | "application/gzip"
+            | "application/x-tar"
+            | "application/x-7z-compressed"
     ) {
         return ContentKind::Archive;
     }
@@ -247,21 +260,20 @@ pub fn decode(bytes: &[u8], declared_charset: Option<&str>) -> Decoded {
 
     // 4. Heuristic: valid UTF-8 is UTF-8; otherwise assume legacy windows-1252, which is
     //    what browsers do and what most mislabelled Western pages actually are.
-    match std::str::from_utf8(bytes) {
-        Ok(s) => Decoded {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        Decoded {
             text: s.to_string(),
             encoding: "UTF-8",
             guessed: true,
             had_errors: false,
-        },
-        Err(_) => {
-            let (text, _, had_errors) = encoding_rs::WINDOWS_1252.decode(bytes);
-            Decoded {
-                text: text.into_owned(),
-                encoding: "windows-1252",
-                guessed: true,
-                had_errors,
-            }
+        }
+    } else {
+        let (text, _, had_errors) = encoding_rs::WINDOWS_1252.decode(bytes);
+        Decoded {
+            text: text.into_owned(),
+            encoding: "windows-1252",
+            guessed: true,
+            had_errors,
         }
     }
 }
@@ -289,6 +301,16 @@ fn sniff_meta_charset(bytes: &[u8]) -> Option<&'static Encoding> {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -302,7 +324,11 @@ mod tests {
     #[test]
     fn html_mislabelled_as_plain_text_is_still_html() {
         assert_eq!(
-            detect(Some("text/plain"), b"<!DOCTYPE html><html><body>hi</body></html>", "/"),
+            detect(
+                Some("text/plain"),
+                b"<!DOCTYPE html><html><body>hi</body></html>",
+                "/"
+            ),
             ContentKind::Html
         );
     }
@@ -310,7 +336,11 @@ mod tests {
     #[test]
     fn genuine_plain_text_stays_plain_text() {
         assert_eq!(
-            detect(Some("text/plain"), b"Just some prose.\n\nAnother paragraph.", "/notes"),
+            detect(
+                Some("text/plain"),
+                b"Just some prose.\n\nAnother paragraph.",
+                "/notes"
+            ),
             ContentKind::PlainText
         );
     }
@@ -318,25 +348,45 @@ mod tests {
     #[test]
     fn feeds_are_detected_from_xml() {
         assert_eq!(
-            detect(Some("text/xml"), b"<?xml version=\"1.0\"?><rss version=\"2.0\">", "/feed"),
+            detect(
+                Some("text/xml"),
+                b"<?xml version=\"1.0\"?><rss version=\"2.0\">",
+                "/feed"
+            ),
             ContentKind::Feed
         );
         assert_eq!(
-            detect(Some("application/xml"), b"<?xml version=\"1.0\"?><note>hi</note>", "/x"),
+            detect(
+                Some("application/xml"),
+                b"<?xml version=\"1.0\"?><note>hi</note>",
+                "/x"
+            ),
             ContentKind::Xml
         );
     }
 
     #[test]
     fn markdown_is_detected_from_the_path() {
-        assert_eq!(detect(Some("text/plain"), b"# Title\n\nBody", "/README.md"), ContentKind::Markdown);
-        assert_eq!(detect(None, b"# Title", "/doc.markdown"), ContentKind::Markdown);
+        assert_eq!(
+            detect(Some("text/plain"), b"# Title\n\nBody", "/README.md"),
+            ContentKind::Markdown
+        );
+        assert_eq!(
+            detect(None, b"# Title", "/doc.markdown"),
+            ContentKind::Markdown
+        );
     }
 
     #[test]
     fn images_are_detected_from_magic_numbers() {
-        assert_eq!(detect(None, b"\x89PNG\r\n\x1a\nrest", "/x"), ContentKind::Image);
-        assert_eq!(detect(None, b"\xff\xd8\xff\xe0rest", "/x"), ContentKind::Image);
+        assert_eq!(
+            detect(None, b"\x89PNG\r\n\x1a\nrest", "/x"),
+            ContentKind::Image
+        );
+        assert_eq!(
+            detect(None, b"\xff\xd8\xff\xe0rest", "/x"),
+            ContentKind::Image
+        );
         assert_eq!(detect(None, b"GIF89a....", "/x"), ContentKind::Image);
     }
 
@@ -385,7 +435,11 @@ mod tests {
     fn meta_charset_is_found_when_the_header_is_silent() {
         let html = b"<html><head><meta charset=\"shift_jis\"><title>x</title></head>";
         let d = decode(html, None);
-        assert!(d.encoding.eq_ignore_ascii_case("shift_jis"), "got {}", d.encoding);
+        assert!(
+            d.encoding.eq_ignore_ascii_case("shift_jis"),
+            "got {}",
+            d.encoding
+        );
     }
 
     #[test]

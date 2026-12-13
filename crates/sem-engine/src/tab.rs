@@ -28,7 +28,12 @@ pub struct HistoryEntry {
 impl HistoryEntry {
     #[must_use]
     pub fn new(url: Url, title: String) -> Self {
-        Self { url, title, scroll_anchor: None, percent: 0 }
+        Self {
+            url,
+            title,
+            scroll_anchor: None,
+            percent: 0,
+        }
     }
 }
 
@@ -355,6 +360,16 @@ impl Session {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use sem_core::SourceKind;
 

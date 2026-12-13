@@ -80,7 +80,9 @@ pub struct PluginRegistry {
 
 impl std::fmt::Debug for PluginRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PluginRegistry").field("count", &self.plugins.len()).finish()
+        f.debug_struct("PluginRegistry")
+            .field("count", &self.plugins.len())
+            .finish()
     }
 }
 
@@ -153,6 +155,16 @@ impl PluginRegistry {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use sem_core::SourceKind;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -190,7 +202,14 @@ mod tests {
 
     fn counter(name: &'static str, result: HookResult) -> (Box<dyn Plugin>, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
-        (Box::new(Counter { name, calls: Arc::clone(&calls), result }), calls)
+        (
+            Box::new(Counter {
+                name,
+                calls: Arc::clone(&calls),
+                result,
+            }),
+            calls,
+        )
     }
 
     #[test]

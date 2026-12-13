@@ -1,6 +1,6 @@
 //! Harvesting page metadata (§7.1 step 6).
 //!
-//! ARIA roles, landmark regions, schema.org microdata, JSON-LD, and OpenGraph are the
+//! ARIA roles, landmark regions, schema.org microdata, JSON-LD, and `OpenGraph` are the
 //! highest-quality signals a page offers, because an author wrote them *on purpose* to
 //! describe the content. Everything here feeds both classification and label inference,
 //! and costs one pass over the head plus a few attribute lookups.
@@ -23,7 +23,7 @@ pub struct PageMeta {
     pub base: Option<Url>,
     /// Autodiscovered RSS/Atom feed (§7.3), which powers the `gr` hint.
     pub feed: Option<Url>,
-    /// OpenGraph `og:type`, e.g. `article`, `product`, `video.other`.
+    /// `OpenGraph` `og:type`, e.g. `article`, `product`, `video.other`.
     pub og_type: Option<String>,
     pub og_site_name: Option<String>,
     /// schema.org types found anywhere in the document.
@@ -114,7 +114,10 @@ pub fn harvest(dom: &Dom, request_url: Option<&Url>) -> PageMeta {
     // `<html lang>` and `<html dir>`.
     if let Some(html) = dom.find_tag(DOCUMENT, "html") {
         let node = dom.node(html);
-        meta.lang = node.attr("lang").map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        meta.lang = node
+            .attr("lang")
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         meta.direction = match node.attr("dir").map(str::to_ascii_lowercase).as_deref() {
             Some("rtl") => Direction::Rtl,
             Some("ltr") => Direction::Ltr,
@@ -133,7 +136,9 @@ pub fn harvest(dom: &Dom, request_url: Option<&Url>) -> PageMeta {
     // `<base href>` must be resolved before anything else uses relative URLs.
     if let Some(base_el) = dom.find_tag(DOCUMENT, "base") {
         if let Some(href) = dom.node(base_el).attr("href") {
-            meta.base = request_url.and_then(|u| u.join(href).ok()).or_else(|| Url::parse(href).ok());
+            meta.base = request_url
+                .and_then(|u| u.join(href).ok())
+                .or_else(|| Url::parse(href).ok());
         }
     }
     let base = meta.base.clone().or_else(|| request_url.cloned());
@@ -148,7 +153,7 @@ pub fn harvest(dom: &Dom, request_url: Option<&Url>) -> PageMeta {
                 .is_some_and(|v| v.eq_ignore_ascii_case("refresh"))
             {
                 if let Some(content) = node.attr("content") {
-                    meta.refresh = parse_refresh(content, base.as_ref());
+                    meta.refresh = Some(parse_refresh(content, base.as_ref()));
                 }
                 continue;
             }
@@ -184,27 +189,32 @@ pub fn harvest(dom: &Dom, request_url: Option<&Url>) -> PageMeta {
                     meta.product.get_or_insert_with(ProductMeta::default).price = Some(content);
                 }
                 "product:price:currency" | "og:price:currency" => {
-                    meta.product.get_or_insert_with(ProductMeta::default).currency = Some(content);
+                    meta.product
+                        .get_or_insert_with(ProductMeta::default)
+                        .currency = Some(content);
                 }
                 "product:availability" | "og:availability" => {
-                    meta.product.get_or_insert_with(ProductMeta::default).availability =
-                        Some(content);
+                    meta.product
+                        .get_or_insert_with(ProductMeta::default)
+                        .availability = Some(content);
                 }
                 _ => {}
             }
         } else if node.is_element("link") {
             let rels = node.attr_tokens("rel");
-            let Some(href) = node.attr("href") else { continue };
+            let Some(href) = node.attr("href") else {
+                continue;
+            };
             let resolved = base.as_ref().and_then(|b| b.join(href).ok());
             if rels.iter().any(|r| r == "canonical") {
-                meta.canonical = resolved.clone();
+                meta.canonical.clone_from(&resolved);
             }
             if rels.iter().any(|r| r == "alternate") {
                 let ty = node.attr("type").unwrap_or_default().to_ascii_lowercase();
-                if ty.contains("rss") || ty.contains("atom") || ty.contains("feed") {
-                    if meta.feed.is_none() {
-                        meta.feed = resolved;
-                    }
+                if (ty.contains("rss") || ty.contains("atom") || ty.contains("feed"))
+                    && meta.feed.is_none()
+                {
+                    meta.feed = resolved;
                 }
             }
         }
@@ -230,7 +240,7 @@ pub fn harvest(dom: &Dom, request_url: Option<&Url>) -> PageMeta {
 /// The syntax in the wild is `5`, `0; url=/new`, `0;URL='/new'`, and variations on the
 /// spacing and quoting of all three.
 #[must_use]
-pub fn parse_refresh(content: &str, base: Option<&Url>) -> Option<sem_core::document::MetaRefresh> {
+pub fn parse_refresh(content: &str, base: Option<&Url>) -> sem_core::document::MetaRefresh {
     let mut parts = content.splitn(2, ';');
     let seconds: u32 = parts
         .next()
@@ -254,7 +264,7 @@ pub fn parse_refresh(content: &str, base: Option<&Url>) -> Option<sem_core::docu
         }
     });
 
-    Some(sem_core::document::MetaRefresh { seconds, url })
+    sem_core::document::MetaRefresh { seconds, url }
 }
 
 /// schema.org via microdata attributes and JSON-LD blocks.
@@ -272,25 +282,32 @@ fn harvest_structured_data(dom: &Dom, meta: &mut PageMeta) {
         if let Some(prop) = node.attr("itemprop") {
             let value = node
                 .attr("content")
-                .map(str::to_string)
-                .unwrap_or_else(|| dom.collapsed_text(r));
+                .map_or_else(|| dom.collapsed_text(r), str::to_string);
             let value = value.trim().to_string();
             if value.is_empty() {
                 continue;
             }
             match prop.to_ascii_lowercase().as_str() {
-                "price" => meta.product.get_or_insert_with(ProductMeta::default).price = Some(value),
+                "price" => {
+                    meta.product.get_or_insert_with(ProductMeta::default).price = Some(value);
+                }
                 "pricecurrency" => {
-                    meta.product.get_or_insert_with(ProductMeta::default).currency = Some(value);
+                    meta.product
+                        .get_or_insert_with(ProductMeta::default)
+                        .currency = Some(value);
                 }
                 "availability" => {
-                    meta.product.get_or_insert_with(ProductMeta::default).availability = Some(value);
+                    meta.product
+                        .get_or_insert_with(ProductMeta::default)
+                        .availability = Some(value);
                 }
                 "ratingvalue" => {
                     meta.product.get_or_insert_with(ProductMeta::default).rating = Some(value);
                 }
                 "reviewcount" | "ratingcount" => {
-                    meta.product.get_or_insert_with(ProductMeta::default).review_count = Some(value);
+                    meta.product
+                        .get_or_insert_with(ProductMeta::default)
+                        .review_count = Some(value);
                 }
                 "isaccessibleforfree" => {
                     if value.eq_ignore_ascii_case("false") || value == "0" {
@@ -311,7 +328,9 @@ fn harvest_structured_data(dom: &Dom, meta: &mut PageMeta) {
 
         // JSON-LD.
         if node.is_element("script")
-            && node.attr("type").is_some_and(|t| t.eq_ignore_ascii_case("application/ld+json"))
+            && node
+                .attr("type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("application/ld+json"))
         {
             let raw = dom
                 .children(r)
@@ -347,7 +366,9 @@ fn absorb_json_ld(v: &serde_json::Value, meta: &mut PageMeta, depth: u8) {
             }
             if let Some(free) = map.get("isAccessibleForFree") {
                 let blocked = matches!(free.as_bool(), Some(false))
-                    || free.as_str().is_some_and(|s| s.eq_ignore_ascii_case("false"));
+                    || free
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("false"));
                 if blocked {
                     meta.not_free = true;
                 }
@@ -358,7 +379,11 @@ fn absorb_json_ld(v: &serde_json::Value, meta: &mut PageMeta, depth: u8) {
                         .get("name")
                         .and_then(|n| n.as_str())
                         .or_else(|| a.as_str())
-                        .or_else(|| a.get(0).and_then(|x| x.get("name")).and_then(|n| n.as_str()));
+                        .or_else(|| {
+                            a.get(0)
+                                .and_then(|x| x.get("name"))
+                                .and_then(|n| n.as_str())
+                        });
                     if let Some(n) = name {
                         if n.len() < 120 {
                             meta.byline = Some(n.to_string());
@@ -375,30 +400,40 @@ fn absorb_json_ld(v: &serde_json::Value, meta: &mut PageMeta, depth: u8) {
                 let p = meta.product.get_or_insert_with(ProductMeta::default);
                 let obj = offers.get(0).unwrap_or(offers);
                 if p.price.is_none() {
-                    p.price = obj
-                        .get("price")
-                        .and_then(|x| x.as_str().map(str::to_string).or_else(|| Some(x.to_string())));
+                    p.price = obj.get("price").and_then(|x| {
+                        x.as_str()
+                            .map(str::to_string)
+                            .or_else(|| Some(x.to_string()))
+                    });
                 }
                 if p.currency.is_none() {
-                    p.currency =
-                        obj.get("priceCurrency").and_then(|x| x.as_str()).map(str::to_string);
+                    p.currency = obj
+                        .get("priceCurrency")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string);
                 }
                 if p.availability.is_none() {
-                    p.availability =
-                        obj.get("availability").and_then(|x| x.as_str()).map(str::to_string);
+                    p.availability = obj
+                        .get("availability")
+                        .and_then(|x| x.as_str())
+                        .map(str::to_string);
                 }
             }
             if let Some(rating) = map.get("aggregateRating") {
                 let p = meta.product.get_or_insert_with(ProductMeta::default);
                 if p.rating.is_none() {
-                    p.rating = rating
-                        .get("ratingValue")
-                        .and_then(|x| x.as_str().map(str::to_string).or_else(|| Some(x.to_string())));
+                    p.rating = rating.get("ratingValue").and_then(|x| {
+                        x.as_str()
+                            .map(str::to_string)
+                            .or_else(|| Some(x.to_string()))
+                    });
                 }
                 if p.review_count.is_none() {
-                    p.review_count = rating
-                        .get("reviewCount")
-                        .and_then(|x| x.as_str().map(str::to_string).or_else(|| Some(x.to_string())));
+                    p.review_count = rating.get("reviewCount").and_then(|x| {
+                        x.as_str()
+                            .map(str::to_string)
+                            .or_else(|| Some(x.to_string()))
+                    });
                 }
             }
             for (k, val) in map.iter().take(64) {
@@ -422,10 +457,16 @@ fn find_byline(dom: &Dom) -> Option<String> {
             .attr_tokens("class")
             .iter()
             .any(|c| c == "author" || c == "byline" || c == "by-line");
-        let rel_class = node.attr("rel").is_some_and(|r| r.eq_ignore_ascii_case("author"));
+        let rel_class = node
+            .attr("rel")
+            .is_some_and(|r| r.eq_ignore_ascii_case("author"));
         if is_author_link || has_author_class || rel_class {
             let text = dom.collapsed_text(r);
-            let text = text.trim().trim_start_matches("By ").trim_start_matches("by ").trim();
+            let text = text
+                .trim()
+                .trim_start_matches("By ")
+                .trim_start_matches("by ")
+                .trim();
             if !text.is_empty() && text.len() < 120 {
                 return Some(text.to_string());
             }
@@ -484,8 +525,10 @@ fn detect_js(dom: &Dom) -> JsHints {
 
         // An empty mount point: `<div id="root"></div>` and friends.
         let id = node.attr("id").unwrap_or_default().to_ascii_lowercase();
-        if matches!(id.as_str(), "root" | "app" | "__next" | "___gatsby" | "main-content-root")
-            && dom.collapsed_text(r).trim().is_empty()
+        if matches!(
+            id.as_str(),
+            "root" | "app" | "__next" | "___gatsby" | "main-content-root"
+        ) && dom.collapsed_text(r).trim().is_empty()
         {
             hints.empty_spa_root = true;
         }
@@ -544,6 +587,16 @@ pub fn safe(s: &str) -> SafeText {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use crate::dom::parse;
 
@@ -557,7 +610,9 @@ mod tests {
 
     #[test]
     fn harvests_title_lang_and_direction() {
-        let d = dom(r#"<html lang="ar" dir="rtl"><head><title>مرحبا</title></head><body></body></html>"#);
+        let d = dom(
+            r#"<html lang="ar" dir="rtl"><head><title>مرحبا</title></head><body></body></html>"#,
+        );
         let m = harvest(&d, None);
         assert_eq!(m.title.as_deref(), Some("مرحبا"));
         assert_eq!(m.lang.as_deref(), Some("ar"));
@@ -566,14 +621,12 @@ mod tests {
 
     #[test]
     fn opengraph_fills_gaps() {
-        let d = dom(
-            r#"<head>
+        let d = dom(r#"<head>
                  <meta property="og:title" content="OG Title">
                  <meta property="og:type" content="article">
                  <meta name="description" content="A description.">
                  <meta name="author" content="Ada Lovelace">
-               </head>"#,
-        );
+               </head>"#);
         let m = harvest(&d, None);
         assert_eq!(m.title.as_deref(), Some("OG Title"));
         assert_eq!(m.og_type.as_deref(), Some("article"));
@@ -590,34 +643,43 @@ mod tests {
     #[test]
     fn feed_autodiscovery_finds_rss_and_atom() {
         for ty in ["application/rss+xml", "application/atom+xml"] {
-            let html = format!(r#"<head><link rel="alternate" type="{ty}" href="/feed.xml"></head>"#);
+            let html =
+                format!(r#"<head><link rel="alternate" type="{ty}" href="/feed.xml"></head>"#);
             let d = dom(&html);
             let m = harvest(&d, Some(&url("https://blog.test/posts/one")));
-            assert_eq!(m.feed.as_ref().map(Url::as_str), Some("https://blog.test/feed.xml"), "{ty}");
+            assert_eq!(
+                m.feed.as_ref().map(Url::as_str),
+                Some("https://blog.test/feed.xml"),
+                "{ty}"
+            );
         }
     }
 
     #[test]
     fn a_stylesheet_alternate_is_not_a_feed() {
-        let d = dom(r#"<head><link rel="alternate stylesheet" type="text/css" href="/x.css"></head>"#);
+        let d =
+            dom(r#"<head><link rel="alternate stylesheet" type="text/css" href="/x.css"></head>"#);
         assert!(harvest(&d, Some(&url("https://a.test/"))).feed.is_none());
     }
 
     #[test]
     fn base_href_changes_url_resolution() {
-        let d = dom(r#"<head><base href="https://cdn.test/v2/"><link rel="canonical" href="page"></head>"#);
+        let d = dom(
+            r#"<head><base href="https://cdn.test/v2/"><link rel="canonical" href="page"></head>"#,
+        );
         let m = harvest(&d, Some(&url("https://a.test/old/")));
-        assert_eq!(m.canonical.as_ref().map(Url::as_str), Some("https://cdn.test/v2/page"));
+        assert_eq!(
+            m.canonical.as_ref().map(Url::as_str),
+            Some("https://cdn.test/v2/page")
+        );
     }
 
     #[test]
     fn json_ld_paywall_flag_is_detected() {
         // §14.2: schema.org isAccessibleForFree: false.
-        let d = dom(
-            r#"<head><script type="application/ld+json">
+        let d = dom(r#"<head><script type="application/ld+json">
                  {"@type":"NewsArticle","isAccessibleForFree":false,"author":{"name":"Reporter"}}
-               </script></head>"#,
-        );
+               </script></head>"#);
         let m = harvest(&d, None);
         assert!(m.not_free);
         assert_eq!(m.byline.as_deref(), Some("Reporter"));
@@ -626,13 +688,11 @@ mod tests {
 
     #[test]
     fn json_ld_product_offers_are_extracted() {
-        let d = dom(
-            r#"<script type="application/ld+json">
+        let d = dom(r#"<script type="application/ld+json">
                  {"@type":"Product","name":"Thing",
                   "offers":{"price":"29.99","priceCurrency":"USD","availability":"InStock"},
                   "aggregateRating":{"ratingValue":"4.5","reviewCount":"128"}}
-               </script>"#,
-        );
+               </script>"#);
         let p = harvest(&d, None).product.unwrap();
         assert_eq!(p.price.as_deref(), Some("29.99"));
         assert_eq!(p.currency.as_deref(), Some("USD"));
@@ -642,12 +702,10 @@ mod tests {
 
     #[test]
     fn microdata_product_is_extracted() {
-        let d = dom(
-            r#"<body itemscope itemtype="https://schema.org/Product">
+        let d = dom(r#"<body itemscope itemtype="https://schema.org/Product">
                  <span itemprop="price">19.50</span>
                  <meta itemprop="priceCurrency" content="EUR">
-               </body>"#,
-        );
+               </body>"#);
         let m = harvest(&d, None);
         assert!(m.schema_types.contains(&"Product".to_string()));
         let p = m.product.unwrap();
@@ -667,14 +725,17 @@ mod tests {
         let mut json = String::from(r#"{"a":"#.repeat(200).as_str());
         json.push('1');
         json.push_str(&"}".repeat(200));
-        let d = dom(&format!(r#"<script type="application/ld+json">{json}</script>"#));
+        let d = dom(&format!(
+            r#"<script type="application/ld+json">{json}</script>"#
+        ));
         // Must return rather than recursing without bound.
         let _ = harvest(&d, None);
     }
 
     #[test]
     fn noscript_warning_marks_the_page_as_js_dependent() {
-        let d = dom("<body><noscript>Please enable JavaScript to view this site.</noscript></body>");
+        let d =
+            dom("<body><noscript>Please enable JavaScript to view this site.</noscript></body>");
         let h = harvest(&d, None).js_hints;
         assert!(h.noscript_warning);
         assert!(h.requires_js(10_000), "an explicit notice is decisive");
@@ -692,10 +753,8 @@ mod tests {
     #[test]
     fn a_real_article_with_analytics_is_not_js_dependent() {
         // The false-positive case that matters: plenty of static pages carry scripts.
-        let d = dom(
-            r#"<body><article><p>Real prose goes here.</p></article>
-               <script src="/analytics.js"></script></body>"#,
-        );
+        let d = dom(r#"<body><article><p>Real prose goes here.</p></article>
+               <script src="/analytics.js"></script></body>"#);
         let h = harvest(&d, None).js_hints;
         assert!(!h.requires_js(5_000));
     }
@@ -708,14 +767,12 @@ mod tests {
 
     #[test]
     fn accessible_name_follows_the_aria_cascade() {
-        let d = dom(
-            r#"<body>
+        let d = dom(r#"<body>
                  <span id="lbl">Email address</span>
                  <input id="a" aria-label="Direct label">
                  <input id="b" aria-labelledby="lbl">
                  <button id="c">Sign in</button>
-               </body>"#,
-        );
+               </body>"#);
         let a = d.find_id("a").unwrap();
         let b = d.find_id("b").unwrap();
         let c = d.find_id("c").unwrap();
@@ -739,10 +796,19 @@ mod tests {
     #[test]
     fn meta_refresh_is_parsed_in_the_forms_that_occur() {
         let base = url("https://old.test/page");
-        for content in ["0; url=/new", "0;URL=/new", "0; URL='/new'", "0 ; url = \"/new\""] {
-            let r = parse_refresh(content, Some(&base)).unwrap();
+        for content in [
+            "0; url=/new",
+            "0;URL=/new",
+            "0; URL='/new'",
+            "0 ; url = \"/new\"",
+        ] {
+            let r = parse_refresh(content, Some(&base));
             assert_eq!(r.seconds, 0, "{content:?}");
-            assert_eq!(r.url.as_ref().map(Url::as_str), Some("https://old.test/new"), "{content:?}");
+            assert_eq!(
+                r.url.as_ref().map(Url::as_str),
+                Some("https://old.test/new"),
+                "{content:?}"
+            );
             assert!(r.is_immediate());
         }
     }
@@ -750,7 +816,7 @@ mod tests {
     #[test]
     fn a_self_refresh_is_never_followed() {
         // A page that refreshes itself is a poll; following it is a loop with no exit.
-        let r = parse_refresh("30", Some(&url("https://a.test/"))).unwrap();
+        let r = parse_refresh("30", Some(&url("https://a.test/")));
         assert_eq!(r.seconds, 30);
         assert!(r.url.is_none());
         assert!(!r.is_immediate());
@@ -758,8 +824,11 @@ mod tests {
 
     #[test]
     fn a_slow_refresh_is_recorded_but_not_followed() {
-        let r = parse_refresh("60; url=/elsewhere", Some(&url("https://a.test/"))).unwrap();
-        assert!(!r.is_immediate(), "a minute's delay is a notice, not a redirect");
+        let r = parse_refresh("60; url=/elsewhere", Some(&url("https://a.test/")));
+        assert!(
+            !r.is_immediate(),
+            "a minute's delay is a notice, not a redirect"
+        );
     }
 
     #[test]
@@ -767,7 +836,10 @@ mod tests {
         let d = dom(r#"<head><meta http-equiv="refresh" content="0; url=/new"></head>"#);
         let m = harvest(&d, Some(&url("https://old.test/page")));
         let r = m.refresh.expect("the refresh must be harvested");
-        assert_eq!(r.url.as_ref().map(Url::as_str), Some("https://old.test/new"));
+        assert_eq!(
+            r.url.as_ref().map(Url::as_str),
+            Some("https://old.test/new")
+        );
     }
 
     #[test]

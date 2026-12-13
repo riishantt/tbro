@@ -78,7 +78,9 @@ impl CacheControl {
         let mut cc = Self::default();
         for part in header.split(',') {
             let part = part.trim();
-            let (k, v) = part.split_once('=').map_or((part, ""), |(k, v)| (k, v.trim()));
+            let (k, v) = part
+                .split_once('=')
+                .map_or((part, ""), |(k, v)| (k, v.trim()));
             match k.to_ascii_lowercase().as_str() {
                 "no-store" => cc.no_store = true,
                 "no-cache" => cc.no_cache = true,
@@ -167,10 +169,15 @@ impl HttpCache {
         };
         for e in entries.flatten() {
             let path = e.path();
-            if path.extension().is_none_or(|x| x != "meta") {
+            if path
+                .extension()
+                .is_none_or(|x| !x.eq_ignore_ascii_case("meta"))
+            {
                 continue;
             }
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
             let Ok(entry) = serde_json::from_str::<CacheEntry>(&text) else {
                 // A corrupt metadata file takes its body with it.
                 let _ = std::fs::remove_file(&path);
@@ -264,7 +271,9 @@ impl HttpCache {
         entry.size = body.len() as u64;
         entry.last_access = SystemTime::now();
 
-        let Ok(meta) = serde_json::to_string(&entry) else { return false };
+        let Ok(meta) = serde_json::to_string(&entry) else {
+            return false;
+        };
         if std::fs::write(self.body_path(&key), body).is_err() {
             return false;
         }
@@ -312,8 +321,11 @@ impl HttpCache {
         if self.total_bytes <= self.max_bytes {
             return;
         }
-        let mut keys: Vec<(String, SystemTime)> =
-            self.index.iter().map(|(k, v)| (k.clone(), v.last_access)).collect();
+        let mut keys: Vec<(String, SystemTime)> = self
+            .index
+            .iter()
+            .map(|(k, v)| (k.clone(), v.last_access))
+            .collect();
         keys.sort_by_key(|(_, t)| *t);
         for (key, _) in keys {
             if self.total_bytes <= self.max_bytes {
@@ -357,6 +369,16 @@ pub fn expiry_from_headers(
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn u(s: &str) -> Url {
@@ -413,7 +435,7 @@ mod tests {
     fn oversized_entries_are_refused() {
         let d = tempfile::tempdir().unwrap();
         let mut c = HttpCache::open(d.path(), 1_000_000, 10, true);
-        assert!(!c.put(&u("https://a.test/big"), entry(200, 0), &vec![0u8; 100]));
+        assert!(!c.put(&u("https://a.test/big"), entry(200, 0), &[0u8; 100]));
         assert_eq!(c.entry_count(), 0);
     }
 
@@ -422,9 +444,17 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut c = HttpCache::open(d.path(), 300, 1000, true);
         for i in 0..10 {
-            c.put(&u(&format!("https://a.test/{i}")), entry(200, 0), &vec![b'x'; 100]);
+            c.put(
+                &u(&format!("https://a.test/{i}")),
+                entry(200, 0),
+                &[b'x'; 100],
+            );
         }
-        assert!(c.total_bytes() <= 300, "cache grew past its budget: {}", c.total_bytes());
+        assert!(
+            c.total_bytes() <= 300,
+            "cache grew past its budget: {}",
+            c.total_bytes()
+        );
         assert!(c.entry_count() <= 3);
     }
 
@@ -432,13 +462,13 @@ mod tests {
     fn eviction_removes_the_least_recently_used() {
         let d = tempfile::tempdir().unwrap();
         let mut c = HttpCache::open(d.path(), 250, 1000, true);
-        c.put(&u("https://a.test/keep"), entry(200, 0), &vec![b'x'; 100]);
+        c.put(&u("https://a.test/keep"), entry(200, 0), &[b'x'; 100]);
         std::thread::sleep(Duration::from_millis(5));
-        c.put(&u("https://a.test/old"), entry(200, 0), &vec![b'x'; 100]);
+        c.put(&u("https://a.test/old"), entry(200, 0), &[b'x'; 100]);
         std::thread::sleep(Duration::from_millis(5));
         // Touch "keep" so "old" becomes the eviction candidate.
         let _ = c.get(&u("https://a.test/keep"));
-        c.put(&u("https://a.test/new"), entry(200, 0), &vec![b'x'; 100]);
+        c.put(&u("https://a.test/new"), entry(200, 0), &[b'x'; 100]);
         assert!(c.peek(&u("https://a.test/keep")).is_some());
         assert!(c.peek(&u("https://a.test/old")).is_none());
     }
@@ -493,7 +523,10 @@ mod tests {
         assert!(!cc.is_storable());
 
         // The most restrictive max-age wins when both forms appear.
-        assert_eq!(CacheControl::parse("max-age=600, s-maxage=60").max_age, Some(60));
+        assert_eq!(
+            CacheControl::parse("max-age=600, s-maxage=60").max_age,
+            Some(60)
+        );
     }
 
     #[test]
@@ -510,7 +543,11 @@ mod tests {
 
     #[test]
     fn expires_header_is_honoured_when_cache_control_is_absent() {
-        let e = expiry_from_headers(None, Some("Sun, 06 Nov 2094 08:49:37 GMT"), SystemTime::now());
+        let e = expiry_from_headers(
+            None,
+            Some("Sun, 06 Nov 2094 08:49:37 GMT"),
+            SystemTime::now(),
+        );
         assert!(e.is_some());
     }
 

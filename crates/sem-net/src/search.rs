@@ -5,6 +5,8 @@
 //! CAPTCHA'd response, and suggests switching.
 
 use url::Url;
+// `write!` into a `String` never fails; the results are discarded deliberately.
+use std::fmt::Write as _;
 
 /// One result extracted from a search page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,7 +62,9 @@ pub fn encode_query(q: &str) -> String {
                 out.push(*b as char);
             }
             b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{b:02X}")),
+            _ => {
+                let _ = write!(out, "%{b:02X}");
+            }
         }
     }
     out
@@ -78,7 +82,11 @@ pub struct TemplateBackend {
 impl TemplateBackend {
     #[must_use]
     pub fn new(id: &'static str, name: &'static str, template: impl Into<String>) -> Self {
-        Self { id, name, template: template.into() }
+        Self {
+            id,
+            name,
+            template: template.into(),
+        }
     }
 }
 
@@ -117,7 +125,11 @@ pub fn builtin_backends() -> Vec<TemplateBackend> {
             "DuckDuckGo",
             "https://html.duckduckgo.com/html/?q={query}",
         ),
-        TemplateBackend::new("brave", "Brave Search", "https://search.brave.com/search?q={query}"),
+        TemplateBackend::new(
+            "brave",
+            "Brave Search",
+            "https://search.brave.com/search?q={query}",
+        ),
         TemplateBackend::new(
             "startpage",
             "Startpage",
@@ -128,14 +140,22 @@ pub fn builtin_backends() -> Vec<TemplateBackend> {
             "Marginalia",
             "https://search.marginalia.nu/search?query={query}",
         ),
-        TemplateBackend::new("mojeek", "Mojeek", "https://www.mojeek.com/search?q={query}"),
+        TemplateBackend::new(
+            "mojeek",
+            "Mojeek",
+            "https://www.mojeek.com/search?q={query}",
+        ),
         TemplateBackend::new("searxng", "SearXNG", "https://searx.be/search?q={query}"),
         TemplateBackend::new(
             "wikipedia",
             "Wikipedia",
             "https://en.wikipedia.org/w/index.php?search={query}",
         ),
-        TemplateBackend::new("lite", "DuckDuckGo Lite", "https://lite.duckduckgo.com/lite/?q={query}"),
+        TemplateBackend::new(
+            "lite",
+            "DuckDuckGo Lite",
+            "https://lite.duckduckgo.com/lite/?q={query}",
+        ),
     ]
 }
 
@@ -153,7 +173,11 @@ impl SearchRegistry {
         let custom = custom_template
             .filter(|t| !t.trim().is_empty())
             .map(|t| TemplateBackend::new("custom", "Custom", t));
-        Self { backends: builtin_backends(), custom, active: active.to_string() }
+        Self {
+            backends: builtin_backends(),
+            custom,
+            active: active.to_string(),
+        }
     }
 
     #[must_use]
@@ -172,7 +196,10 @@ impl SearchRegistry {
         if id == "custom" {
             return self.custom.as_ref().map(|b| b as &dyn SearchBackend);
         }
-        self.backends.iter().find(|b| b.id() == id).map(|b| b as &dyn SearchBackend)
+        self.backends
+            .iter()
+            .find(|b| b.id() == id)
+            .map(|b| b as &dyn SearchBackend)
     }
 
     pub fn set_active(&mut self, id: &str) -> Result<(), SearchError> {
@@ -191,8 +218,7 @@ impl SearchRegistry {
     /// All selectable backends, for the settings page.
     #[must_use]
     pub fn all(&self) -> Vec<(&str, &str)> {
-        let mut v: Vec<(&str, &str)> =
-            self.backends.iter().map(|b| (b.id(), b.name())).collect();
+        let mut v: Vec<(&str, &str)> = self.backends.iter().map(|b| (b.id(), b.name())).collect();
         if let Some(c) = &self.custom {
             v.push((c.id(), c.name()));
         }
@@ -221,14 +247,24 @@ impl Default for SearchRegistry {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
     fn every_builtin_backend_produces_a_valid_url() {
         for b in builtin_backends() {
-            let u = b.query_url("rust ownership").unwrap_or_else(|e| {
-                panic!("{} failed to build a query URL: {e}", b.id())
-            });
+            let u = b
+                .query_url("rust ownership")
+                .unwrap_or_else(|e| panic!("{} failed to build a query URL: {e}", b.id()));
             assert!(u.scheme() == "https", "{} must use https", b.id());
             assert!(u.query().unwrap_or_default().contains("rust"), "{}", b.id());
             assert!(b.works_without_js());
@@ -261,9 +297,15 @@ mod tests {
     #[test]
     fn custom_template_must_have_a_placeholder() {
         let b = TemplateBackend::new("custom", "Custom", "https://x.test/search");
-        assert_eq!(b.query_url("q"), Err(SearchError::TemplateMissingPlaceholder));
+        assert_eq!(
+            b.query_url("q"),
+            Err(SearchError::TemplateMissingPlaceholder)
+        );
         let ok = TemplateBackend::new("custom", "Custom", "https://x.test/s?q={query}");
-        assert_eq!(ok.query_url("rust").unwrap().as_str(), "https://x.test/s?q=rust");
+        assert_eq!(
+            ok.query_url("rust").unwrap().as_str(),
+            "https://x.test/s?q=rust"
+        );
     }
 
     #[test]

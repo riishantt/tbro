@@ -25,53 +25,167 @@ static TABLES: &[IntentWords] = &[
     IntentWords {
         intent: FormIntent::Login,
         words: &[
-            "sign in", "signin", "log in", "login", "logon", "log on", "continue with",
-            "authenticate", "enter",
-            "लॉग इन", "लॉगिन", "साइन इन", "प्रवेश",
-            "登录", "登入", "登陆", "ログイン", "로그인",
-            "iniciar sesión", "iniciar sesion", "ingresar", "acceder", "entrar",
-            "تسجيل الدخول", "دخول", "تسجيل دخول",
-            "connexion", "se connecter", "anmelden", "einloggen", "войти", "вход",
+            "sign in",
+            "signin",
+            "log in",
+            "login",
+            "logon",
+            "log on",
+            "continue with",
+            "authenticate",
+            "enter",
+            "लॉग इन",
+            "लॉगिन",
+            "साइन इन",
+            "प्रवेश",
+            "登录",
+            "登入",
+            "登陆",
+            "ログイン",
+            "로그인",
+            "iniciar sesión",
+            "iniciar sesion",
+            "ingresar",
+            "acceder",
+            "entrar",
+            "تسجيل الدخول",
+            "دخول",
+            "تسجيل دخول",
+            "connexion",
+            "se connecter",
+            "anmelden",
+            "einloggen",
+            "войти",
+            "вход",
         ],
-        paths: &["/login", "/signin", "/sign-in", "/session", "/auth", "/oauth", "/sso", "/account/login"],
+        paths: &[
+            "/login",
+            "/signin",
+            "/sign-in",
+            "/session",
+            "/auth",
+            "/oauth",
+            "/sso",
+            "/account/login",
+        ],
     },
     IntentWords {
         intent: FormIntent::Registration,
         words: &[
-            "sign up", "signup", "register", "create account", "join", "get started free",
-            "साइन अप", "पंजीकरण", "खाता बनाएं",
-            "注册", "註冊", "新規登録", "회원가입",
-            "registrarse", "crear cuenta", "regístrate", "registrate",
-            "إنشاء حساب", "تسجيل", "اشتراك",
-            "s'inscrire", "inscription", "registrieren", "konto erstellen",
-            "регистрация", "зарегистрироваться", "criar conta",
+            "sign up",
+            "signup",
+            "register",
+            "create account",
+            "join",
+            "get started free",
+            "साइन अप",
+            "पंजीकरण",
+            "खाता बनाएं",
+            "注册",
+            "註冊",
+            "新規登録",
+            "회원가입",
+            "registrarse",
+            "crear cuenta",
+            "regístrate",
+            "registrate",
+            "إنشاء حساب",
+            "تسجيل",
+            "اشتراك",
+            "s'inscrire",
+            "inscription",
+            "registrieren",
+            "konto erstellen",
+            "регистрация",
+            "зарегистрироваться",
+            "criar conta",
         ],
-        paths: &["/register", "/signup", "/sign-up", "/join", "/create-account", "/registration"],
+        paths: &[
+            "/register",
+            "/signup",
+            "/sign-up",
+            "/join",
+            "/create-account",
+            "/registration",
+        ],
     },
     IntentWords {
         intent: FormIntent::Search,
         words: &[
-            "search", "find", "go", "query", "look up",
-            "खोज", "खोजें", "ढूंढें",
-            "搜索", "搜尋", "検索", "検索する", "검색",
-            "buscar", "búsqueda", "busqueda",
-            "بحث", "ابحث", "البحث",
-            "rechercher", "recherche", "suchen", "suche", "поиск", "искать", "pesquisar",
+            "search",
+            "find",
+            "go",
+            "query",
+            "look up",
+            "खोज",
+            "खोजें",
+            "ढूंढें",
+            "搜索",
+            "搜尋",
+            "検索",
+            "検索する",
+            "검색",
+            "buscar",
+            "búsqueda",
+            "busqueda",
+            "بحث",
+            "ابحث",
+            "البحث",
+            "rechercher",
+            "recherche",
+            "suchen",
+            "suche",
+            "поиск",
+            "искать",
+            "pesquisar",
         ],
-        paths: &["/search", "/find", "/s", "/results", "/query", "/suche", "/busqueda"],
+        paths: &[
+            "/search",
+            "/find",
+            "/s",
+            "/results",
+            "/query",
+            "/suche",
+            "/busqueda",
+        ],
     },
     IntentWords {
         intent: FormIntent::Newsletter,
         words: &[
-            "subscribe", "newsletter", "sign up for updates", "get updates", "notify me",
-            "join the list", "stay updated",
-            "सदस्यता", "सब्सक्राइब", "समाचार पत्र",
-            "订阅", "訂閱", "購読", "구독",
-            "suscribirse", "suscríbete", "boletín", "newsletter",
-            "اشترك", "النشرة", "النشرة الإخبارية",
-            "s'abonner", "abonnieren", "подписаться", "рассылка", "inscrever",
+            "subscribe",
+            "newsletter",
+            "sign up for updates",
+            "get updates",
+            "notify me",
+            "join the list",
+            "stay updated",
+            "सदस्यता",
+            "सब्सक्राइब",
+            "समाचार पत्र",
+            "订阅",
+            "訂閱",
+            "購読",
+            "구독",
+            "suscribirse",
+            "suscríbete",
+            "boletín",
+            "newsletter",
+            "اشترك",
+            "النشرة",
+            "النشرة الإخبارية",
+            "s'abonner",
+            "abonnieren",
+            "подписаться",
+            "рассылка",
+            "inscrever",
         ],
-        paths: &["/subscribe", "/newsletter", "/signup/newsletter", "/mailing-list", "/updates"],
+        paths: &[
+            "/subscribe",
+            "/newsletter",
+            "/signup/newsletter",
+            "/mailing-list",
+            "/updates",
+        ],
     },
     IntentWords {
         intent: FormIntent::Comment,
@@ -79,52 +193,159 @@ static TABLES: &[IntentWords] = &[
             // Deliberately excludes the bare verbs "post" and "send": both appear on
             // contact, newsletter, and checkout buttons just as often, and a generic verb
             // that matches four intents is worse than no keyword at all.
-            "post comment", "comment", "reply", "submit comment", "add comment", "discuss",
-            "टिप्पणी", "जवाब दें", "उत्तर",
-            "评论", "回复", "留言", "コメント", "返信", "댓글",
-            "comentar", "comentario", "responder", "publicar",
-            "تعليق", "علق", "رد",
-            "commenter", "répondre", "kommentieren", "antworten", "комментарий", "ответить",
+            "post comment",
+            "comment",
+            "reply",
+            "submit comment",
+            "add comment",
+            "discuss",
+            "टिप्पणी",
+            "जवाब दें",
+            "उत्तर",
+            "评论",
+            "回复",
+            "留言",
+            "コメント",
+            "返信",
+            "댓글",
+            "comentar",
+            "comentario",
+            "responder",
+            "publicar",
+            "تعليق",
+            "علق",
+            "رد",
+            "commenter",
+            "répondre",
+            "kommentieren",
+            "antworten",
+            "комментарий",
+            "ответить",
         ],
         paths: &["/comment", "/comments", "/reply", "/post", "/discuss"],
     },
     IntentWords {
         intent: FormIntent::Checkout,
         words: &[
-            "checkout", "check out", "place order", "pay now", "buy now", "purchase",
-            "complete order", "proceed to payment", "add to cart", "order now",
-            "चेकआउट", "ऑर्डर करें", "खरीदें", "भुगतान",
-            "结账", "结算", "立即购买", "下单", "支付", "購入", "결제",
-            "pagar", "finalizar compra", "realizar pedido", "comprar ahora",
-            "الدفع", "إتمام الشراء", "اشتري الآن",
-            "commander", "payer", "zur kasse", "bezahlen", "оформить заказ", "оплатить",
+            "checkout",
+            "check out",
+            "place order",
+            "pay now",
+            "buy now",
+            "purchase",
+            "complete order",
+            "proceed to payment",
+            "add to cart",
+            "order now",
+            "चेकआउट",
+            "ऑर्डर करें",
+            "खरीदें",
+            "भुगतान",
+            "结账",
+            "结算",
+            "立即购买",
+            "下单",
+            "支付",
+            "購入",
+            "결제",
+            "pagar",
+            "finalizar compra",
+            "realizar pedido",
+            "comprar ahora",
+            "الدفع",
+            "إتمام الشراء",
+            "اشتري الآن",
+            "commander",
+            "payer",
+            "zur kasse",
+            "bezahlen",
+            "оформить заказ",
+            "оплатить",
         ],
-        paths: &["/checkout", "/cart", "/order", "/payment", "/pay", "/basket", "/purchase"],
+        paths: &[
+            "/checkout",
+            "/cart",
+            "/order",
+            "/payment",
+            "/pay",
+            "/basket",
+            "/purchase",
+        ],
     },
     IntentWords {
         intent: FormIntent::Filter,
         words: &[
-            "filter", "apply filters", "apply", "refine", "sort", "update results",
-            "फ़िल्टर", "छांटें", "लागू करें",
-            "筛选", "篩選", "过滤", "排序", "絞り込み", "필터",
-            "filtrar", "aplicar", "ordenar", "refinar",
-            "تصفية", "فرز", "تطبيق",
-            "filtrer", "trier", "filtern", "sortieren", "фильтр", "сортировка",
+            "filter",
+            "apply filters",
+            "apply",
+            "refine",
+            "sort",
+            "update results",
+            "फ़िल्टर",
+            "छांटें",
+            "लागू करें",
+            "筛选",
+            "篩選",
+            "过滤",
+            "排序",
+            "絞り込み",
+            "필터",
+            "filtrar",
+            "aplicar",
+            "ordenar",
+            "refinar",
+            "تصفية",
+            "فرز",
+            "تطبيق",
+            "filtrer",
+            "trier",
+            "filtern",
+            "sortieren",
+            "фильтр",
+            "сортировка",
         ],
         paths: &["/filter", "/refine", "/facet", "/browse"],
     },
     IntentWords {
         intent: FormIntent::Contact,
         words: &[
-            "contact", "contact us", "send message", "get in touch", "message us",
-            "request a demo", "enquire", "inquiry",
-            "संपर्क", "संदेश भेजें", "हमसे संपर्क करें",
-            "联系", "联系我们", "聯絡我們", "お問い合わせ", "문의",
-            "contacto", "contáctanos", "enviar mensaje", "escríbenos",
-            "اتصل بنا", "تواصل معنا", "أرسل رسالة",
-            "contactez-nous", "kontakt", "nachricht senden", "связаться", "контакты",
+            "contact",
+            "contact us",
+            "send message",
+            "get in touch",
+            "message us",
+            "request a demo",
+            "enquire",
+            "inquiry",
+            "संपर्क",
+            "संदेश भेजें",
+            "हमसे संपर्क करें",
+            "联系",
+            "联系我们",
+            "聯絡我們",
+            "お問い合わせ",
+            "문의",
+            "contacto",
+            "contáctanos",
+            "enviar mensaje",
+            "escríbenos",
+            "اتصل بنا",
+            "تواصل معنا",
+            "أرسل رسالة",
+            "contactez-nous",
+            "kontakt",
+            "nachricht senden",
+            "связаться",
+            "контакты",
         ],
-        paths: &["/contact", "/contact-us", "/support", "/enquiry", "/feedback", "/help/contact"],
+        paths: &[
+            "/contact",
+            "/contact-us",
+            "/support",
+            "/enquiry",
+            "/feedback",
+            "/help/contact",
+        ],
     },
 ];
 
@@ -177,7 +398,10 @@ pub fn infer_intent(form: &Form) -> (Inference<FormIntent>, ScoreCard) {
         }
         // 3. Form name and field names.
         if table.words.iter().any(|w| contains_word(&form_name, w))
-            || table.paths.iter().any(|p| form_name.contains(p.trim_start_matches('/')))
+            || table
+                .paths
+                .iter()
+                .any(|p| form_name.contains(p.trim_start_matches('/')))
         {
             score += 0.15;
         }
@@ -207,26 +431,27 @@ pub fn infer_intent(form: &Form) -> (Inference<FormIntent>, ScoreCard) {
     //    text signals are absent — which is exactly the case on a minimal login form.
     let structural = field_signature(form, &mut card);
     if let Some((intent, score)) = structural {
-        let beat = best.is_none_or(|(_, b, _)| score > b);
-        if beat {
+        let structure_wins = best.is_none_or(|(_, current, _)| score > current);
+        if structure_wins {
             best = Some((intent, score, InferenceSource::Heuristic));
-        } else if let Some((b_intent, b_score, b_src)) = best {
+        } else if let Some((best_intent, best_score, best_source)) = best {
             // Agreement between an independent structural signal and the keywords is
             // strong evidence; disagreement is a reason to be less sure.
-            if b_intent == intent {
-                best = Some((b_intent, (b_score + 0.25).min(1.0), b_src));
+            if best_intent == intent {
+                best = Some((best_intent, (best_score + 0.25).min(1.0), best_source));
                 card.add("structure agrees with keywords", 0.25);
             } else {
-                best = Some((b_intent, b_score * 0.8, b_src));
+                best = Some((best_intent, best_score * 0.8, best_source));
                 card.add("structure disagrees with keywords", -0.2);
             }
         }
     }
 
     match best {
-        Some((intent, score, source)) => {
-            (Inference::with_confidence(intent, source, score.min(0.99)), card)
-        }
+        Some((intent, score, source)) => (
+            Inference::with_confidence(intent, source, score.min(0.99)),
+            card,
+        ),
         None => (Inference::fallback(FormIntent::Unknown), card),
     }
 }
@@ -243,12 +468,20 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
     if needle.chars().any(is_unspaced_script) {
         return haystack.contains(needle);
     }
-    let Some(pos) = haystack.find(needle) else { return false };
+    let Some(pos) = haystack.find(needle) else {
+        return false;
+    };
     let before_ok = pos == 0
-        || haystack[..pos].chars().next_back().is_some_and(|c| !c.is_alphanumeric());
+        || haystack[..pos]
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_alphanumeric());
     let after = pos + needle.len();
     let after_ok = after >= haystack.len()
-        || haystack[after..].chars().next().is_some_and(|c| !c.is_alphanumeric());
+        || haystack[after..]
+            .chars()
+            .next()
+            .is_some_and(|c| !c.is_alphanumeric());
     before_ok && after_ok
 }
 
@@ -264,19 +497,35 @@ const fn is_unspaced_script(c: char) -> bool {
 /// Classify by the *shape* of the fields — language-independent evidence.
 fn field_signature(form: &Form, card: &mut ScoreCard) -> Option<(FormIntent, f32)> {
     let visible: Vec<&sem_core::Field> = form.visible_fields().collect();
-    let passwords = visible.iter().filter(|f| f.kind == FieldKind::Password).count();
+    let passwords = visible
+        .iter()
+        .filter(|f| f.kind == FieldKind::Password)
+        .count();
     let emails = visible
         .iter()
         .filter(|f| {
             f.kind == FieldKind::Email
-                || f.name.as_deref().is_some_and(|n| n.to_ascii_lowercase().contains("email"))
+                || f.name
+                    .as_deref()
+                    .is_some_and(|n| n.to_ascii_lowercase().contains("email"))
         })
         .count();
-    let searches = visible.iter().filter(|f| f.kind == FieldKind::Search).count();
-    let textareas = visible.iter().filter(|f| f.kind == FieldKind::Textarea).count();
+    let searches = visible
+        .iter()
+        .filter(|f| f.kind == FieldKind::Search)
+        .count();
+    let textareas = visible
+        .iter()
+        .filter(|f| f.kind == FieldKind::Textarea)
+        .count();
     let choices = visible
         .iter()
-        .filter(|f| matches!(f.kind, FieldKind::Select | FieldKind::Checkbox | FieldKind::Radio))
+        .filter(|f| {
+            matches!(
+                f.kind,
+                FieldKind::Select | FieldKind::Checkbox | FieldKind::Radio
+            )
+        })
         .count();
 
     // Two password fields is a registration or password-change form, not a login.
@@ -339,8 +588,20 @@ pub fn group_label(form: &Form, intent: FormIntent) -> String {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
-    use sem_core::{Field, FieldId, FormId, Inference as Inf, InferenceSource as Src, SubmitButton};
+    use sem_core::{
+        Field, FieldId, FormId, Inference as Inf, InferenceSource as Src, SubmitButton,
+    };
     use url::Url;
 
     fn form(action: &str, buttons: &[&str], fields: &[(FieldKind, &str)]) -> Form {
@@ -356,7 +617,8 @@ mod tests {
             f.fields.push(field);
         }
         for (i, b) in buttons.iter().enumerate() {
-            f.submits.push(SubmitButton::new(FieldId(1000 + i as u32), *b));
+            f.submits
+                .push(SubmitButton::new(FieldId(1000 + i as u32), *b));
         }
         f
     }
@@ -370,7 +632,10 @@ mod tests {
         let f = form(
             "https://a.test/session",
             &["Sign in"],
-            &[(FieldKind::Email, "email"), (FieldKind::Password, "password")],
+            &[
+                (FieldKind::Email, "email"),
+                (FieldKind::Password, "password"),
+            ],
         );
         let (inf, _) = infer_intent(&f);
         assert_eq!(inf.value, FormIntent::Login);
@@ -380,7 +645,13 @@ mod tests {
     #[test]
     fn login_is_recognised_in_every_required_language() {
         // §13.2: the target sites are not all English.
-        for button in ["Sign in", "लॉग इन", "登录", "Iniciar sesión", "تسجيل الدخول"] {
+        for button in [
+            "Sign in",
+            "लॉग इन",
+            "登录",
+            "Iniciar sesión",
+            "تسجيل الدخول",
+        ] {
             let f = form(
                 "https://a.test/x",
                 &[button],
@@ -400,7 +671,13 @@ mod tests {
 
     #[test]
     fn checkout_is_recognised_in_every_required_language() {
-        for button in ["Place order", "ऑर्डर करें", "立即购买", "Finalizar compra", "إتمام الشراء"] {
+        for button in [
+            "Place order",
+            "ऑर्डर करें",
+            "立即购买",
+            "Finalizar compra",
+            "إتمام الشراء",
+        ] {
             let f = form(
                 "https://a.test/x",
                 &[button],
@@ -412,8 +689,13 @@ mod tests {
 
     #[test]
     fn newsletter_is_recognised_in_every_required_language() {
-        for button in ["Subscribe", "सब्सक्राइब", "订阅", "Suscribirse", "اشترك"] {
-            let f = form("https://a.test/x", &[button], &[(FieldKind::Email, "email")]);
+        for button in ["Subscribe", "सब्सक्राइब", "订阅", "Suscribirse", "اشترك"]
+        {
+            let f = form(
+                "https://a.test/x",
+                &[button],
+                &[(FieldKind::Email, "email")],
+            );
             assert_eq!(intent_of(&f), FormIntent::Newsletter, "button {button:?}");
         }
     }
@@ -424,7 +706,10 @@ mod tests {
         let f = form(
             "https://a.test/x",
             &["→"],
-            &[(FieldKind::Email, "email"), (FieldKind::Password, "password")],
+            &[
+                (FieldKind::Email, "email"),
+                (FieldKind::Password, "password"),
+            ],
         );
         assert_eq!(intent_of(&f), FormIntent::Login);
     }
@@ -445,7 +730,11 @@ mod tests {
 
     #[test]
     fn action_url_is_used_when_the_button_is_silent() {
-        let f = form("https://a.test/account/login", &[""], &[(FieldKind::Text, "u")]);
+        let f = form(
+            "https://a.test/account/login",
+            &[""],
+            &[(FieldKind::Text, "u")],
+        );
         let (inf, _) = infer_intent(&f);
         assert_eq!(inf.value, FormIntent::Login);
         assert_eq!(inf.source, InferenceSource::FormAction);
@@ -456,9 +745,16 @@ mod tests {
         let agreeing = form(
             "https://a.test/login",
             &["Sign in"],
-            &[(FieldKind::Email, "email"), (FieldKind::Password, "password")],
+            &[
+                (FieldKind::Email, "email"),
+                (FieldKind::Password, "password"),
+            ],
         );
-        let keywords_only = form("https://a.test/login", &["Sign in"], &[(FieldKind::Text, "u")]);
+        let keywords_only = form(
+            "https://a.test/login",
+            &["Sign in"],
+            &[(FieldKind::Text, "u")],
+        );
         assert!(infer_intent(&agreeing).0.confidence > infer_intent(&keywords_only).0.confidence);
     }
 
@@ -477,7 +773,11 @@ mod tests {
         let f = form(
             "https://a.test/x",
             &["Zorp"],
-            &[(FieldKind::Text, "alpha"), (FieldKind::Text, "beta"), (FieldKind::Text, "gamma")],
+            &[
+                (FieldKind::Text, "alpha"),
+                (FieldKind::Text, "beta"),
+                (FieldKind::Text, "gamma"),
+            ],
         );
         let (inf, _) = infer_intent(&f);
         assert_eq!(inf.value, FormIntent::Unknown);
@@ -489,7 +789,10 @@ mod tests {
         let f = form(
             "https://a.test/x",
             &["Send"],
-            &[(FieldKind::Email, "email"), (FieldKind::Textarea, "message")],
+            &[
+                (FieldKind::Email, "email"),
+                (FieldKind::Textarea, "message"),
+            ],
         );
         assert_eq!(intent_of(&f), FormIntent::Contact);
     }
@@ -523,10 +826,18 @@ mod tests {
 
     #[test]
     fn group_labels_are_never_generic_when_avoidable() {
-        let f = form("https://a.test/login", &["Sign in"], &[(FieldKind::Password, "p")]);
+        let f = form(
+            "https://a.test/login",
+            &["Sign in"],
+            &[(FieldKind::Password, "p")],
+        );
         assert_eq!(group_label(&f, FormIntent::Login), "Login");
 
-        let unknown = form("https://a.test/x", &["Zorp"], &[(FieldKind::Text, "a"), (FieldKind::Text, "b")]);
+        let unknown = form(
+            "https://a.test/x",
+            &["Zorp"],
+            &[(FieldKind::Text, "a"), (FieldKind::Text, "b")],
+        );
         assert_eq!(group_label(&unknown, FormIntent::Unknown), "Zorp");
     }
 

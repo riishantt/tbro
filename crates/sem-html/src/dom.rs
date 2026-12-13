@@ -18,6 +18,8 @@ use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{Attribute, ExpandedName, LocalName, Namespace, QualName};
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+// `write!` into a `String` never fails; the results are discarded deliberately.
+use std::fmt::Write as _;
 
 /// Index into the arena. `u32` because 500k nodes is the documented ceiling.
 pub type NodeRef = u32;
@@ -170,25 +172,32 @@ impl Dom {
 
     /// Depth-first pre-order over the whole tree.
     pub fn descendants(&self, root: NodeRef) -> DescendantIter<'_> {
-        DescendantIter { dom: self, stack: vec![root] }
+        DescendantIter {
+            dom: self,
+            stack: vec![root],
+        }
     }
 
     /// The first element with the given tag, in document order.
     #[must_use]
     pub fn find_tag(&self, root: NodeRef, tag: &str) -> Option<NodeRef> {
-        self.descendants(root).find(|r| self.node(*r).is_element(tag))
+        self.descendants(root)
+            .find(|r| self.node(*r).is_element(tag))
     }
 
     /// All elements with the given tag, in document order.
     #[must_use]
     pub fn find_all_tags(&self, root: NodeRef, tag: &str) -> Vec<NodeRef> {
-        self.descendants(root).filter(|r| self.node(*r).is_element(tag)).collect()
+        self.descendants(root)
+            .filter(|r| self.node(*r).is_element(tag))
+            .collect()
     }
 
     /// The element with this `id`, if any.
     #[must_use]
     pub fn find_id(&self, id: &str) -> Option<NodeRef> {
-        self.descendants(DOCUMENT).find(|r| self.node(*r).attr("id") == Some(id))
+        self.descendants(DOCUMENT)
+            .find(|r| self.node(*r).attr("id") == Some(id))
     }
 
     /// Concatenated text of a subtree, with `<script>`, `<style>`, and template contents
@@ -231,7 +240,10 @@ impl Dom {
     /// Text with runs of whitespace collapsed — what most inference rules want.
     #[must_use]
     pub fn collapsed_text(&self, r: NodeRef) -> String {
-        self.text_of(r).split_whitespace().collect::<Vec<_>>().join(" ")
+        self.text_of(r)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     /// Compute [`NodeStats`] for every node in one post-order pass.
@@ -345,11 +357,83 @@ impl Dom {
         parts.join(" > ")
     }
 
+    /// The element path the zapper records, e.g. `body>div#page>div.promo:nth-child(2)`.
+    ///
+    /// Unlike [`Dom::path_of`], which is prose for the filter report, this is meant to be
+    /// parsed back: every class is kept, and an element with no identity of its own gets
+    /// its position among its element siblings, so a rule built from the path still
+    /// points at one element. Capped at [`ZAP_PATH_MAX_DEPTH`] components from the root
+    /// downwards, because the deep end is the part that identifies the element.
+    #[must_use]
+    pub fn zap_path_of(&self, r: NodeRef) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        let mut cur = Some(r);
+        while let Some(c) = cur {
+            let node = self.node(c);
+            if let DomNodeKind::Element { name, .. } = &node.kind {
+                let tag = name.to_string();
+                // `html` adds nothing and only makes every rule longer.
+                if tag == "html" {
+                    break;
+                }
+                let mut s = tag;
+                let mut identified = false;
+                if let Some(id) = node.attr("id").filter(|i| is_selector_safe(i)) {
+                    s.push('#');
+                    s.push_str(id);
+                    identified = true;
+                }
+                for class in node.attr_tokens("class") {
+                    if is_selector_safe(&class) {
+                        s.push('.');
+                        s.push_str(&class);
+                        identified = true;
+                    }
+                }
+                // `body` is unique, so its position says nothing and only makes every
+                // structural rule read as `body:nth-child(2) > …`.
+                if !identified && s != "body" {
+                    if let Some(n) = self.element_index(c) {
+                        let _ = write!(s, ":nth-child({n})");
+                    }
+                }
+                parts.push(s);
+                if parts.len() >= ZAP_PATH_MAX_DEPTH {
+                    break;
+                }
+            }
+            cur = node.parent;
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        parts.reverse();
+        Some(parts.join(sem_core::zap::PATH_SEPARATOR.to_string().as_str()))
+    }
+
+    /// 1-based position of `r` among its parent's element children.
+    #[must_use]
+    pub fn element_index(&self, r: NodeRef) -> Option<usize> {
+        let parent = self.node(r).parent?;
+        let mut n = 0usize;
+        for c in self.children(parent) {
+            if matches!(self.node(*c).kind, DomNodeKind::Element { .. }) {
+                n += 1;
+                if *c == r {
+                    return Some(n);
+                }
+            }
+        }
+        None
+    }
+
     /// Is this node inside an element with one of these tags?
     #[must_use]
     pub fn is_inside(&self, r: NodeRef, tags: &[&str]) -> bool {
         self.ancestors(r).any(|a| {
-            self.node(a).tag().is_some_and(|t| tags.iter().any(|x| t.eq_str_ignore_ascii_case(x)))
+            self.node(a)
+                .tag()
+                .is_some_and(|t| tags.iter().any(|x| t.eq_str_ignore_ascii_case(x)))
         })
     }
 
@@ -357,8 +441,80 @@ impl Dom {
     #[must_use]
     pub fn closest(&self, r: NodeRef, tags: &[&str]) -> Option<NodeRef> {
         std::iter::once(r).chain(self.ancestors(r)).find(|a| {
-            self.node(*a).tag().is_some_and(|t| tags.iter().any(|x| t.eq_str_ignore_ascii_case(x)))
+            self.node(*a)
+                .tag()
+                .is_some_and(|t| tags.iter().any(|x| t.eq_str_ignore_ascii_case(x)))
         })
+    }
+}
+
+/// How many ancestors an element path keeps.
+///
+/// Enough for the picker to widen out of a page's wrapper soup, short enough that the
+/// string stays small — one lives on every block node of every page, and §24.1 budgets
+/// the whole process at 40 MB.
+pub const ZAP_PATH_MAX_DEPTH: usize = 12;
+
+/// Can this class or id go into a selector without quoting?
+///
+/// Ad frameworks generate ids like `div-gpt-ad-1234` (fine) and, occasionally, ones
+/// containing `/` or spaces (not fine). Rather than implement CSS escaping for a rule
+/// nobody will read, such a token is skipped and the element falls back to its position.
+fn is_selector_safe(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= 64
+        && token
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        && !token.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// An element seen through the [`sem_core::zap::Element`] lens, so selector matching can
+/// run against the arena DOM without `sem-core` knowing what a DOM is.
+#[derive(Clone, Copy)]
+pub struct ZapElement<'a> {
+    pub dom: &'a Dom,
+    pub at: NodeRef,
+}
+
+impl<'a> ZapElement<'a> {
+    #[must_use]
+    pub const fn new(dom: &'a Dom, at: NodeRef) -> Self {
+        Self { dom, at }
+    }
+}
+
+impl sem_core::zap::Element for ZapElement<'_> {
+    fn tag(&self) -> &str {
+        self.dom
+            .node(self.at)
+            .tag()
+            .map_or("", |t| -> &str { t.as_ref() })
+    }
+
+    fn id(&self) -> Option<&str> {
+        self.dom.node(self.at).attr("id")
+    }
+
+    fn for_each_class(&self, f: &mut dyn FnMut(&str)) {
+        if let Some(v) = self.dom.node(self.at).attr("class") {
+            for c in v.split_whitespace() {
+                f(c);
+            }
+        }
+    }
+
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.dom.node(self.at).attr(name)
+    }
+
+    fn nth_child(&self) -> usize {
+        self.dom.element_index(self.at).unwrap_or(0)
+    }
+
+    fn parent(&self) -> Option<Self> {
+        let p = self.dom.node(self.at).parent?;
+        matches!(self.dom.node(p).kind, DomNodeKind::Element { .. }).then(|| Self::new(self.dom, p))
     }
 }
 
@@ -480,7 +636,11 @@ impl ArenaSink {
         }
         // Detach from a previous parent, which happens during adoption-agency fixups.
         if let Some(old) = nodes[child as usize].parent {
-            if let Some(pos) = nodes[old as usize].children.iter().position(|c| *c == child) {
+            if let Some(pos) = nodes[old as usize]
+                .children
+                .iter()
+                .position(|c| *c == child)
+            {
                 nodes[old as usize].children.remove(pos);
             }
         }
@@ -544,9 +704,10 @@ impl TreeSink for ArenaSink {
     fn elem_name<'a>(&'a self, target: &'a NodeRef) -> OwnedElemName {
         let nodes = self.nodes.borrow();
         match &nodes[*target as usize].kind {
-            DomNodeKind::Element { name, ns } => {
-                OwnedElemName { ns: ns.clone(), local: name.clone() }
-            }
+            DomNodeKind::Element { name, ns } => OwnedElemName {
+                ns: ns.clone(),
+                local: name.clone(),
+            },
             // The trait documents this as never called on a non-element. Returning a
             // harmless name is still better than panicking on malformed input.
             _ => OwnedElemName {
@@ -563,7 +724,10 @@ impl TreeSink for ArenaSink {
         _flags: html5ever::interface::ElementFlags,
     ) -> NodeRef {
         let node = DomNode {
-            kind: DomNodeKind::Element { name: name.local.clone(), ns: name.ns.clone() },
+            kind: DomNodeKind::Element {
+                name: name.local.clone(),
+                ns: name.ns.clone(),
+            },
             parent: None,
             children: Vec::new(),
             text: String::new(),
@@ -688,7 +852,10 @@ impl TreeSink for ArenaSink {
                 if let Some(cur) = children.iter().position(|c| *c == n) {
                     children.remove(cur);
                 }
-                let pos = children.iter().position(|c| *c == *sibling).unwrap_or(children.len());
+                let pos = children
+                    .iter()
+                    .position(|c| *c == *sibling)
+                    .unwrap_or(children.len());
                 nodes[parent as usize].children.insert(pos, n);
             }
             NodeOrText::AppendText(t) => {
@@ -711,7 +878,11 @@ impl TreeSink for ArenaSink {
         let node = &mut nodes[*target as usize];
         for a in attrs {
             let name = a.name.local.to_string();
-            if !node.attrs.iter().any(|(k, _)| k.eq_ignore_ascii_case(&name)) {
+            if !node
+                .attrs
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(&name))
+            {
                 node.attrs.push((name, a.value.to_string()));
             }
         }
@@ -730,7 +901,11 @@ impl TreeSink for ArenaSink {
     fn remove_from_parent(&self, target: &NodeRef) {
         let mut nodes = self.nodes.borrow_mut();
         if let Some(parent) = nodes[*target as usize].parent.take() {
-            if let Some(pos) = nodes[parent as usize].children.iter().position(|c| c == target) {
+            if let Some(pos) = nodes[parent as usize]
+                .children
+                .iter()
+                .position(|c| c == target)
+            {
                 nodes[parent as usize].children.remove(pos);
             }
         }
@@ -766,7 +941,9 @@ pub fn parse(html: &str, max_nodes: u32, max_depth: u16) -> Dom {
         },
         ..Default::default()
     };
-    let mut dom = html5ever::parse_document(sink, opts).from_utf8().one(html.as_bytes());
+    let mut dom = html5ever::parse_document(sink, opts)
+        .from_utf8()
+        .one(html.as_bytes());
     // The sink's own finding wins when it has one; otherwise report what the input guard
     // caught.
     if dom.limit_hit.is_none() {
@@ -789,7 +966,9 @@ const fn fnv1a(bytes: &[u8]) -> u64 {
 
 /// Order-dependent fold, so `[a, b]` and `[b, a]` differ.
 const fn mix(acc: u64, value: u64) -> u64 {
-    (acc ^ value).wrapping_mul(0x0000_0100_0000_01b3).rotate_left(7)
+    (acc ^ value)
+        .wrapping_mul(0x0000_0100_0000_01b3)
+        .rotate_left(7)
 }
 
 /// Cut the input so neither the node count nor the nesting depth can run away.
@@ -867,6 +1046,16 @@ pub fn expanded(name: &QualName) -> ExpandedName<'_> {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn dom(html: &str) -> Dom {
@@ -928,7 +1117,8 @@ mod tests {
 
     #[test]
     fn id_lookup_works_for_aria_labelledby() {
-        let d = dom("<body><span id='lbl'>Email address</span><input aria-labelledby='lbl'></body>");
+        let d =
+            dom("<body><span id='lbl'>Email address</span><input aria-labelledby='lbl'></body>");
         let lbl = d.find_id("lbl").unwrap();
         assert_eq!(d.collapsed_text(lbl), "Email address");
     }
@@ -944,7 +1134,11 @@ mod tests {
     #[test]
     fn depth_limit_is_enforced_on_deep_nesting() {
         // The classic 4000-deep nesting hostile fixture.
-        let html = format!("<body>{}deep{}</body>", "<div>".repeat(4_000), "</div>".repeat(4_000));
+        let html = format!(
+            "<body>{}deep{}</body>",
+            "<div>".repeat(4_000),
+            "</div>".repeat(4_000)
+        );
         let d = parse(&html, 500_000, 64);
         assert_eq!(d.limit_hit, Some(DomLimit::Depth));
 
@@ -953,7 +1147,10 @@ mod tests {
         for r in d.descendants(DOCUMENT) {
             deepest = deepest.max(d.node(r).depth);
         }
-        assert!(deepest <= 64, "the tree grew past the depth limit: {deepest}");
+        assert!(
+            deepest <= 64,
+            "the tree grew past the depth limit: {deepest}"
+        );
     }
 
     #[test]
@@ -961,7 +1158,11 @@ mod tests {
         // The input guard cuts at roughly `2 × max_depth`; the sink guard bites at exactly
         // `max_depth`. Between the two, a node is re-parented to the deepest permitted
         // ancestor rather than dropped, so its text survives.
-        let html = format!("<body>{}kept{}</body>", "<div>".repeat(150), "</div>".repeat(150));
+        let html = format!(
+            "<body>{}kept{}</body>",
+            "<div>".repeat(150),
+            "</div>".repeat(150)
+        );
         let d = parse(&html, 500_000, 100);
         assert_eq!(d.limit_hit, Some(DomLimit::Depth));
         assert!(
@@ -985,7 +1186,11 @@ mod tests {
 
         let deep = "<div>".repeat(10_000);
         let (cut, hit) = truncate_to_node_budget(&deep, 100_000, 64);
-        assert_eq!(hit, Some(DomLimit::Depth), "runaway nesting must be cut, and named");
+        assert_eq!(
+            hit,
+            Some(DomLimit::Depth),
+            "runaway nesting must be cut, and named"
+        );
         assert!(cut.matches("<div>").count() <= 130);
 
         // Balanced markup is not cut, however long.
@@ -1014,7 +1219,11 @@ mod tests {
 
     #[test]
     fn deep_nesting_does_not_stack_overflow_on_traversal() {
-        let html = format!("<body>{}deep{}</body>", "<div>".repeat(2_000), "</div>".repeat(2_000));
+        let html = format!(
+            "<body>{}deep{}</body>",
+            "<div>".repeat(2_000),
+            "</div>".repeat(2_000)
+        );
         let d = parse(&html, 500_000, 4_096);
         // `descendants` is iterative, so this must not blow the stack.
         let count = d.descendants(DOCUMENT).count();
@@ -1055,17 +1264,18 @@ mod tests {
 
     #[test]
     fn stats_match_the_slow_path() {
-        let d = dom(
-            "<body><main><p>Hello, world, again.</p>\
-             <div><a href='/x'>a link</a> and some text</div></main></body>",
-        );
+        let d = dom("<body><main><p>Hello, world, again.</p>\
+             <div><a href='/x'>a link</a> and some text</div></main></body>");
         let stats = d.compute_stats();
         let body = d.find_tag(DOCUMENT, "body").unwrap();
         let slow = d.collapsed_text(body).chars().count();
         // Collapsed text joins with single spaces; the stats sum trimmed runs, so allow
         // for the separators.
         let fast = stats[body as usize].text_len as usize;
-        assert!(fast <= slow && fast + 8 >= slow, "fast {fast} vs slow {slow}");
+        assert!(
+            fast <= slow && fast + 8 >= slow,
+            "fast {fast} vs slow {slow}"
+        );
         assert_eq!(stats[body as usize].paragraphs, 1);
         assert_eq!(stats[body as usize].links, 1);
         assert_eq!(stats[body as usize].commas, 2);
@@ -1088,7 +1298,10 @@ mod tests {
         let divs = d.find_all_tags(DOCUMENT, "div");
         let hashes: Vec<u64> = divs.iter().map(|r| stats[*r as usize].text_hash).collect();
         for pair in hashes.windows(2) {
-            assert_ne!(pair[0], pair[1], "nested wrappers must not share an identity");
+            assert_ne!(
+                pair[0], pair[1],
+                "nested wrappers must not share an identity"
+            );
         }
     }
 
@@ -1097,12 +1310,19 @@ mod tests {
         let d = dom("<body><div><p>same</p></div><div><p>same</p></div></body>");
         let stats = d.compute_stats();
         let divs = d.find_all_tags(DOCUMENT, "div");
-        assert_eq!(stats[divs[0] as usize].text_hash, stats[divs[1] as usize].text_hash);
+        assert_eq!(
+            stats[divs[0] as usize].text_hash,
+            stats[divs[1] as usize].text_hash
+        );
     }
 
     #[test]
     fn stats_do_not_recurse_on_deep_trees() {
-        let html = format!("<body>{}deep{}</body>", "<div>".repeat(500), "</div>".repeat(500));
+        let html = format!(
+            "<body>{}deep{}</body>",
+            "<div>".repeat(500),
+            "</div>".repeat(500)
+        );
         let d = parse(&html, 500_000, 4_096);
         let stats = d.compute_stats();
         assert!(stats[0].text_len > 0);

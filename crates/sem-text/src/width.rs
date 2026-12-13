@@ -92,6 +92,53 @@ pub fn take_width(s: &str, max_width: usize) -> String {
     out
 }
 
+/// A window onto text too long to fit, offset by `step` columns.
+///
+/// Used for the selected row of a side panel: a link title or a form label that does not
+/// fit is unreadable when it is simply cut off, and the reader has no way to find out what
+/// it says. Scrolling the one row under the cursor shows the rest without moving anything
+/// else on screen.
+///
+/// The text is followed by a gap and then repeats, so a long title reads round and round
+/// rather than sliding away and leaving the row blank. `step` is clamped by the caller's
+/// tick, not here — any value is valid and wraps.
+#[must_use]
+pub fn scroll_window(s: &str, width: usize, step: usize) -> String {
+    /// A gap between the end and the repeat, so the two ends do not read as one word.
+    const GAP: &str = "   ";
+
+    if width == 0 {
+        return String::new();
+    }
+    let total = display_width(s);
+    if total <= width {
+        return pad_to_width(s, width);
+    }
+
+    let cycle = total + display_width(GAP);
+    let offset = step % cycle;
+
+    // Build from graphemes, skipping `offset` columns and taking `width` of them. Working
+    // in columns rather than characters is what keeps CJK and emoji from splitting.
+    let doubled = format!("{s}{GAP}{s}{GAP}");
+    let mut out = String::new();
+    let mut skipped = 0usize;
+    let mut taken = 0usize;
+    for g in unicode_segmentation::UnicodeSegmentation::graphemes(doubled.as_str(), true) {
+        let w = display_width(g);
+        if skipped < offset {
+            skipped += w;
+            continue;
+        }
+        if taken + w > width {
+            break;
+        }
+        out.push_str(g);
+        taken += w;
+    }
+    pad_to_width(&out, width)
+}
+
 /// Pad on the right to exactly `width` cells, truncating if too long.
 #[must_use]
 pub fn pad_to_width(s: &str, width: usize) -> String {
@@ -122,7 +169,71 @@ pub fn floor_boundary(s: &str, byte: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
+
+    #[test]
+    fn text_that_fits_is_never_scrolled() {
+        // The common case: only the row that overflows should ever move.
+        assert_eq!(scroll_window("short", 10, 0), "short     ");
+        assert_eq!(scroll_window("short", 10, 7), "short     ");
+        assert_eq!(scroll_window("exactly-10", 10, 5), "exactly-10");
+    }
+
+    #[test]
+    fn a_long_line_scrolls_and_comes_back_round() {
+        let text = "A very long link title that will not fit";
+        let width = 12;
+        let first = scroll_window(text, width, 0);
+        assert_eq!(first, "A very long ");
+        assert_eq!(display_width(&first), width);
+
+        // Advancing moves the window one column at a time.
+        assert_eq!(scroll_window(text, width, 1), " very long l");
+        assert_eq!(scroll_window(text, width, 2), "very long li");
+
+        // And a full cycle returns to the start rather than running off the end.
+        let cycle = display_width(text) + 3;
+        assert_eq!(scroll_window(text, width, cycle), first);
+        assert_eq!(scroll_window(text, width, cycle * 4), first);
+    }
+
+    #[test]
+    fn every_window_is_exactly_the_requested_width() {
+        // A row that changes width as it scrolls would make the whole panel jitter.
+        let text = "Ünïcödé — a title with wide 日本語 characters and an emoji 👩‍💻 too";
+        for step in 0..40 {
+            assert_eq!(
+                display_width(&scroll_window(text, 20, step)),
+                20,
+                "step {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_zero_width_window_is_empty_rather_than_a_panic() {
+        assert_eq!(scroll_window("anything", 0, 3), "");
+    }
+
+    #[test]
+    fn wide_characters_are_never_split_down_the_middle() {
+        // Half of a double-width glyph is a broken cell, not a narrower glyph.
+        let text = "日本語のとても長いタイトルです";
+        for step in 0..20 {
+            let out = scroll_window(text, 9, step);
+            assert!(display_width(&out) == 9, "step {step}: {out:?}");
+        }
+    }
 
     #[test]
     fn cjk_is_double_width() {

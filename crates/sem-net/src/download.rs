@@ -70,7 +70,10 @@ pub fn sanitize_filename(raw: &str) -> Option<String> {
         .chars()
         .filter(|c| {
             !c.is_control()
-                && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0')
+                && !matches!(
+                    c,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+                )
         })
         .collect();
     let cleaned = cleaned.trim().trim_matches('.').trim().to_string();
@@ -80,8 +83,8 @@ pub fn sanitize_filename(raw: &str) -> Option<String> {
     }
     // Windows reserved device names, which are hazardous on any platform to write.
     const RESERVED: &[&str] = &[
-        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7",
-        "com8", "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+        "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
+        "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
     ];
     let stem = cleaned.split('.').next().unwrap_or("").to_ascii_lowercase();
     if RESERVED.contains(&stem.as_str()) {
@@ -118,7 +121,8 @@ pub fn filename_for(url: &Url, content_disposition: Option<&str>) -> String {
             return name;
         }
     }
-    url.host_str().map_or_else(|| "download".to_string(), |h| format!("{h}-download"))
+    url.host_str()
+        .map_or_else(|| "download".to_string(), |h| format!("{h}-download"))
 }
 
 /// Extract the filename from a `Content-Disposition` header, preferring RFC 5987's
@@ -127,7 +131,9 @@ pub fn filename_for(url: &Url, content_disposition: Option<&str>) -> String {
 pub fn parse_content_disposition(header: &str) -> Option<String> {
     for part in header.split(';') {
         let part = part.trim();
-        if let Some(v) = part.strip_prefix("filename*=").or_else(|| part.strip_prefix("filename*="))
+        if let Some(v) = part
+            .strip_prefix("filename*=")
+            .or_else(|| part.strip_prefix("filename*="))
         {
             // `UTF-8''na%C3%AFve.pdf`
             let v = v.trim();
@@ -179,8 +185,10 @@ pub async fn download(
     cancel: &Cancel,
     mut progress: impl FnMut(DownloadProgress),
 ) -> Result<Download, DownloadError> {
-    std::fs::create_dir_all(dir)
-        .map_err(|source| DownloadError::Io { path: dir.display().to_string(), source })?;
+    std::fs::create_dir_all(dir).map_err(|source| DownloadError::Io {
+        path: dir.display().to_string(),
+        source,
+    })?;
 
     // A HEAD-like probe is not worth a round trip; fetch and stream directly. The client's
     // own guards do not apply to downloads, which are expected to be large, so this path
@@ -191,7 +199,9 @@ pub async fn download(
 
     let resp = client.raw_stream(&req, cancel).await?;
     if !(200..300).contains(&resp.status) {
-        return Err(DownloadError::BadStatus { status: resp.status });
+        return Err(DownloadError::BadStatus {
+            status: resp.status,
+        });
     }
 
     let filename = filename_for(&resp.url, resp.content_disposition.as_deref());
@@ -199,12 +209,16 @@ pub async fn download(
     // Write to a temporary name first so an interrupted download never looks complete.
     let temp = path.with_extension(format!(
         "{}.part",
-        path.extension().map_or_else(String::new, |e| e.to_string_lossy().into_owned())
+        path.extension()
+            .map_or_else(String::new, |e| e.to_string_lossy().into_owned())
     ));
 
     let mut file = tokio::fs::File::create(&temp)
         .await
-        .map_err(|source| DownloadError::Io { path: temp.display().to_string(), source })?;
+        .map_err(|source| DownloadError::Io {
+            path: temp.display().to_string(),
+            source,
+        })?;
 
     let total = resp.content_length;
     let mut received: u64 = 0;
@@ -215,27 +229,54 @@ pub async fn download(
             let _ = tokio::fs::remove_file(&temp).await;
             return Err(DownloadError::Fetch(FetchError::Cancelled));
         }
-        let chunk = chunk.map_err(|e| DownloadError::Fetch(FetchError::Transport(e.to_string())))?;
+        let chunk =
+            chunk.map_err(|e| DownloadError::Fetch(FetchError::Transport(e.to_string())))?;
         file.write_all(&chunk)
             .await
-            .map_err(|source| DownloadError::Io { path: temp.display().to_string(), source })?;
+            .map_err(|source| DownloadError::Io {
+                path: temp.display().to_string(),
+                source,
+            })?;
         received += chunk.len() as u64;
-        progress(DownloadProgress { received, total, path: path.clone() });
+        progress(DownloadProgress {
+            received,
+            total,
+            path: path.clone(),
+        });
     }
-    file.flush()
-        .await
-        .map_err(|source| DownloadError::Io { path: temp.display().to_string(), source })?;
+    file.flush().await.map_err(|source| DownloadError::Io {
+        path: temp.display().to_string(),
+        source,
+    })?;
     drop(file);
 
     tokio::fs::rename(&temp, &path)
         .await
-        .map_err(|source| DownloadError::Io { path: path.display().to_string(), source })?;
+        .map_err(|source| DownloadError::Io {
+            path: path.display().to_string(),
+            source,
+        })?;
 
-    Ok(Download { url: resp.url, path, bytes: received, content_type: resp.content_type })
+    Ok(Download {
+        url: resp.url,
+        path,
+        bytes: received,
+        content_type: resp.content_type,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn u(s: &str) -> Url {
@@ -258,12 +299,18 @@ mod tests {
                 assert_ne!(name, "..");
             }
         }
-        assert_eq!(sanitize_filename("../../../etc/passwd").as_deref(), Some("passwd"));
+        assert_eq!(
+            sanitize_filename("../../../etc/passwd").as_deref(),
+            Some("passwd")
+        );
     }
 
     #[test]
     fn control_characters_and_separators_are_stripped() {
-        assert_eq!(sanitize_filename("re\u{1b}[2Jport.pdf").as_deref(), Some("re[2Jport.pdf"));
+        assert_eq!(
+            sanitize_filename("re\u{1b}[2Jport.pdf").as_deref(),
+            Some("re[2Jport.pdf")
+        );
         assert_eq!(sanitize_filename("a:b*c?.txt").as_deref(), Some("abc.txt"));
     }
 
@@ -279,13 +326,19 @@ mod tests {
     #[test]
     fn hidden_files_cannot_be_created() {
         assert_eq!(sanitize_filename(".bashrc").as_deref(), Some("bashrc"));
-        assert_eq!(sanitize_filename(".ssh/authorized_keys").as_deref(), Some("authorized_keys"));
+        assert_eq!(
+            sanitize_filename(".ssh/authorized_keys").as_deref(),
+            Some("authorized_keys")
+        );
     }
 
     #[test]
     fn reserved_device_names_are_prefixed() {
         assert_eq!(sanitize_filename("CON").as_deref(), Some("download-CON"));
-        assert_eq!(sanitize_filename("nul.txt").as_deref(), Some("download-nul.txt"));
+        assert_eq!(
+            sanitize_filename("nul.txt").as_deref(),
+            Some("download-nul.txt")
+        );
     }
 
     #[test]
@@ -298,8 +351,14 @@ mod tests {
 
     #[test]
     fn unicode_filenames_survive() {
-        assert_eq!(sanitize_filename("naïve-report.pdf").as_deref(), Some("naïve-report.pdf"));
-        assert_eq!(sanitize_filename("所有权.pdf").as_deref(), Some("所有权.pdf"));
+        assert_eq!(
+            sanitize_filename("naïve-report.pdf").as_deref(),
+            Some("naïve-report.pdf")
+        );
+        assert_eq!(
+            sanitize_filename("所有权.pdf").as_deref(),
+            Some("所有权.pdf")
+        );
     }
 
     #[test]
@@ -322,7 +381,10 @@ mod tests {
             "report.pdf"
         );
         assert_eq!(
-            filename_for(&u("https://a.test/files/x"), Some("attachment; filename=\"real.zip\"")),
+            filename_for(
+                &u("https://a.test/files/x"),
+                Some("attachment; filename=\"real.zip\"")
+            ),
             "real.zip"
         );
         assert_eq!(filename_for(&u("https://a.test/"), None), "a.test-download");
@@ -338,19 +400,37 @@ mod tests {
     fn collisions_get_numbered() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("a.txt"), b"x").unwrap();
-        assert_eq!(unique_path(d.path(), "a.txt").file_name().unwrap(), "a (2).txt");
+        assert_eq!(
+            unique_path(d.path(), "a.txt").file_name().unwrap(),
+            "a (2).txt"
+        );
         std::fs::write(d.path().join("a (2).txt"), b"x").unwrap();
-        assert_eq!(unique_path(d.path(), "a.txt").file_name().unwrap(), "a (3).txt");
+        assert_eq!(
+            unique_path(d.path(), "a.txt").file_name().unwrap(),
+            "a (3).txt"
+        );
         assert_eq!(unique_path(d.path(), "b.txt").file_name().unwrap(), "b.txt");
     }
 
     #[test]
     fn progress_percentage() {
-        let p = DownloadProgress { received: 50, total: Some(200), path: PathBuf::new() };
+        let p = DownloadProgress {
+            received: 50,
+            total: Some(200),
+            path: PathBuf::new(),
+        };
         assert_eq!(p.percent(), Some(25));
-        let p = DownloadProgress { received: 50, total: None, path: PathBuf::new() };
+        let p = DownloadProgress {
+            received: 50,
+            total: None,
+            path: PathBuf::new(),
+        };
         assert_eq!(p.percent(), None);
-        let p = DownloadProgress { received: 500, total: Some(200), path: PathBuf::new() };
+        let p = DownloadProgress {
+            received: 500,
+            total: Some(200),
+            path: PathBuf::new(),
+        };
         assert_eq!(p.percent(), Some(100));
     }
 }

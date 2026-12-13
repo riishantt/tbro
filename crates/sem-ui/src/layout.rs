@@ -55,7 +55,11 @@ pub fn compute(area: Rect, settings: &Settings, opts: &FrameOptions) -> Frame {
             content: area,
             inputs: None,
             links: None,
-            status_bar: Rect { y: area.y + area.height.saturating_sub(1), height: 0, ..area },
+            status_bar: Rect {
+                y: area.y + area.height.saturating_sub(1),
+                height: 0,
+                ..area
+            },
             stacked: true,
             stacked_pane: Focus::Content,
         };
@@ -63,7 +67,11 @@ pub fn compute(area: Rect, settings: &Settings, opts: &FrameOptions) -> Frame {
 
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(1), Constraint::Length(1)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
         .split(area);
     let (title_bar, body, status_bar) = (rows[0], rows[1], rows[2]);
 
@@ -98,7 +106,10 @@ pub fn compute(area: Rect, settings: &Settings, opts: &FrameOptions) -> Frame {
     let content_pct = settings.layout.content_percent.clamp(30, 90);
     let cols = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(content_pct), Constraint::Percentage(100 - content_pct)])
+        .constraints([
+            Constraint::Percentage(content_pct),
+            Constraint::Percentage(100 - content_pct),
+        ])
         .split(body);
     let (content, side) = (cols[0], cols[1]);
 
@@ -158,8 +169,26 @@ impl Default for FrameOptions {
 /// track back to the start of, and reduced by the pane's own borders and gutter.
 #[must_use]
 pub fn text_width(pane: Rect, settings: &Settings) -> usize {
+    text_width_in(pane, settings, false)
+}
+
+/// Text width for the content pane, with an override for focus mode.
+///
+/// `max_content_width` exists because a line of prose two hundred cells long is hard to
+/// read: the eye loses the return sweep. That is the right default, and it is why simply
+/// hiding the panels widens the *pane* without widening the *text*.
+///
+/// Focus mode is the reader asking for the opposite, in as many words. `gf` has no purpose
+/// other than giving the article the screen, so honouring the cap there would make the
+/// binding do nothing at all on any terminal already wider than the cap — which is most of
+/// them. When `unconstrained` is set the pane's own width is the only limit.
+#[must_use]
+pub fn text_width_in(pane: Rect, settings: &Settings, unconstrained: bool) -> usize {
     // 2 for the border, 2 for the gutter.
     let usable = pane.width.saturating_sub(4).max(1);
+    if unconstrained {
+        return usable as usize;
+    }
     usable.min(settings.layout.max_content_width).max(1) as usize
 }
 
@@ -171,10 +200,25 @@ pub fn section_indent(level: u8) -> usize {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     fn area(w: u16, h: u16) -> Rect {
-        Rect { x: 0, y: 0, width: w, height: h }
+        Rect {
+            x: 0,
+            y: 0,
+            width: w,
+            height: h,
+        }
     }
 
     fn settings() -> Settings {
@@ -190,7 +234,11 @@ mod tests {
         assert!(f.links.is_some());
         assert!(!f.stacked);
         // Content takes roughly the configured share.
-        assert!(f.content.width >= 70 && f.content.width <= 90, "got {}", f.content.width);
+        assert!(
+            f.content.width >= 70 && f.content.width <= 90,
+            "got {}",
+            f.content.width
+        );
     }
 
     #[test]
@@ -211,7 +259,10 @@ mod tests {
     fn a_narrow_terminal_stacks_automatically() {
         // §10.2: below the configured threshold, switch to single-pane.
         let f = compute(area(80, 30), &settings(), &FrameOptions::default());
-        assert!(f.stacked, "80 columns is below the default 100-column threshold");
+        assert!(
+            f.stacked,
+            "80 columns is below the default 100-column threshold"
+        );
         assert!(f.inputs.is_none() && f.links.is_none());
         assert!(f.content.width >= 78);
     }
@@ -227,7 +278,11 @@ mod tests {
 
     #[test]
     fn stacked_mode_reports_which_pane_it_is_showing() {
-        let opts = FrameOptions { stacked_pane: Focus::Links, force_stacked: true, ..FrameOptions::default() };
+        let opts = FrameOptions {
+            stacked_pane: Focus::Links,
+            force_stacked: true,
+            ..FrameOptions::default()
+        };
         let f = compute(area(120, 40), &settings(), &opts);
         assert!(f.stacked);
         assert_eq!(f.stacked_pane, Focus::Links);
@@ -235,7 +290,11 @@ mod tests {
 
     #[test]
     fn hiding_both_panels_gives_the_content_everything() {
-        let opts = FrameOptions { show_inputs: false, show_links: false, ..FrameOptions::default() };
+        let opts = FrameOptions {
+            show_inputs: false,
+            show_links: false,
+            ..FrameOptions::default()
+        };
         let f = compute(area(160, 40), &settings(), &opts);
         assert!(f.inputs.is_none() && f.links.is_none());
         assert_eq!(f.content.width, 160);
@@ -244,7 +303,10 @@ mod tests {
 
     #[test]
     fn hiding_one_panel_gives_the_other_the_whole_column() {
-        let opts = FrameOptions { show_inputs: false, ..FrameOptions::default() };
+        let opts = FrameOptions {
+            show_inputs: false,
+            ..FrameOptions::default()
+        };
         let f = compute(area(160, 40), &settings(), &opts);
         assert!(f.inputs.is_none());
         let links = f.links.unwrap();
@@ -265,17 +327,48 @@ mod tests {
     fn a_very_large_terminal_caps_the_text_width() {
         let f = compute(area(400, 100), &settings(), &FrameOptions::default());
         let width = text_width(f.content, &settings());
-        assert!(width <= 96, "prose must not run to 300 columns, got {width}");
+        assert!(
+            width <= 96,
+            "prose must not run to 300 columns, got {width}"
+        );
     }
 
     #[test]
     fn text_width_accounts_for_borders() {
         let s = settings();
-        let pane = Rect { x: 0, y: 0, width: 50, height: 20 };
+        let pane = Rect {
+            x: 0,
+            y: 0,
+            width: 50,
+            height: 20,
+        };
         assert_eq!(text_width(pane, &s), 46);
         // And never goes to zero.
-        let tiny = Rect { x: 0, y: 0, width: 2, height: 1 };
+        let tiny = Rect {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 1,
+        };
         assert!(text_width(tiny, &s) >= 1);
+    }
+
+    #[test]
+    fn focus_mode_gives_the_article_the_whole_pane() {
+        // Hiding the panels widens the pane; without this it does not widen the text, and
+        // on any terminal wider than the cap `gf` would appear to do nothing.
+        let s = settings();
+        let pane = Rect {
+            x: 0,
+            y: 0,
+            width: 200,
+            height: 40,
+        };
+        assert_eq!(text_width(pane, &s), s.layout.max_content_width as usize);
+        assert_eq!(text_width_in(pane, &s, true), 196);
+        // A pane narrower than the cap is unaffected either way.
+        let narrow = Rect { width: 60, ..pane };
+        assert_eq!(text_width_in(narrow, &s, true), text_width(narrow, &s));
     }
 
     #[test]
@@ -283,7 +376,11 @@ mod tests {
         let mut s = settings();
         s.layout.content_percent = 50;
         let f = compute(area(100, 40), &s, &FrameOptions::default());
-        assert!((f.content.width as i32 - 50).abs() <= 1, "got {}", f.content.width);
+        assert!(
+            (i32::from(f.content.width) - 50).abs() <= 1,
+            "got {}",
+            f.content.width
+        );
     }
 
     #[test]
@@ -292,13 +389,20 @@ mod tests {
         s.layout.content_percent = 200;
         s.sanitize();
         let f = compute(area(100, 40), &s, &FrameOptions::default());
-        assert!(f.inputs.is_some(), "the side panel must not vanish entirely");
+        assert!(
+            f.inputs.is_some(),
+            "the side panel must not vanish entirely"
+        );
     }
 
     #[test]
     fn section_indent_is_bounded() {
         assert_eq!(section_indent(1), 0);
         assert_eq!(section_indent(2), 2);
-        assert_eq!(section_indent(9), 6, "deep nesting must not squeeze out the text");
+        assert_eq!(
+            section_indent(9),
+            6,
+            "deep nesting must not squeeze out the text"
+        );
     }
 }

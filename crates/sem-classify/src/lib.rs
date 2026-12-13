@@ -24,6 +24,15 @@
     clippy::cast_precision_loss,
     clippy::too_many_lines
 )]
+#![allow(
+    // lint allowances, each with its reason:
+    // pattern scoring tables
+    clippy::match_same_arms,
+    // helpers live beside their use
+    clippy::items_after_statements,
+    // `Features` is a measurement record; each flag is an independent signal
+    clippy::struct_excessive_bools,
+)]
 
 pub mod intent;
 pub mod pattern;
@@ -32,8 +41,8 @@ pub use intent::{group_label, infer_intent};
 pub use pattern::{classify, classify_features, extract_features, looks_like_price, Features};
 
 use sem_core::{
-    AuthSupport, Document, FormIntent, InputPlacement, NodeKind, NoteCode, PagePattern,
-    SafeText, ScoreCard, StatusLevel,
+    AuthSupport, Document, FormIntent, InputPlacement, NodeKind, NoteCode, PagePattern, SafeText,
+    ScoreCard, StatusLevel,
 };
 
 /// Everything the classifier decided, kept so the debug view can explain it.
@@ -54,17 +63,29 @@ pub struct ClassificationReport {
 /// Order matters: form intents first, because the pattern rules read them; then the
 /// pattern; then placement and login detection, which read both.
 pub fn classify_document(doc: &mut Document) -> ClassificationReport {
+    // An internal page is not a page we found; it is a page we wrote. Its forms already
+    // carry the intent, label, placement, and pattern their builder chose, and every one
+    // of those is more reliable than a structural guess about them — the same reasoning
+    // the `Feed` and `Pdf` arms below apply to an adapter that knows its own format.
+    //
+    // Guessing anyway had teeth. The start page declares itself a primary action and puts
+    // its search box in the reading column; re-scored on structure it came out an
+    // "article" with the box demoted to a panel, so the page whose entire purpose is one
+    // input rendered a `[form 1 — see the inputs panel]` marker instead of the input.
+    let ours = doc.source == sem_core::SourceKind::Internal;
+
     // --- 1. form intents and labels ---
     let mut form_intents = Vec::new();
     for form in &mut doc.forms {
+        if ours {
+            form_intents.push((form.id, form.intent.value, form.intent.confidence));
+            continue;
+        }
         let (inf, _card) = infer_intent(form);
         let label = group_label(form, inf.value);
         form_intents.push((form.id, inf.value, inf.confidence));
-        form.label = sem_core::Inference::with_confidence(
-            label,
-            inf.source,
-            inf.confidence.max(0.3),
-        );
+        form.label =
+            sem_core::Inference::with_confidence(label, inf.source, inf.confidence.max(0.3));
         // Login is expanded by default whenever present (§13.2); a fresh page load
         // re-expands it even if the user collapsed it last time.
         form.expanded = inf.value.expanded_by_default();
@@ -75,10 +96,16 @@ pub fn classify_document(doc: &mut Document) -> ClassificationReport {
     let features = extract_features(doc);
     let (inf, scores) = classify_features(&features);
 
-    // A feed adapter already knows what it produced; structural scoring must not
-    // second-guess a document whose format is definitive.
-    let pattern = if doc.source == sem_core::SourceKind::Feed {
+    // An adapter whose format is definitive already knows what it produced, and structural
+    // scoring must not second-guess it: a feed is a feed, and §7.2 is explicit that a PDF
+    // is a document, full stop. Without the PDF arm, a paper with prose in it scores as an
+    // "article" and loses the outline pane that is the whole point of the Document layout.
+    let pattern = if ours {
+        doc.pattern
+    } else if doc.source == sem_core::SourceKind::Feed {
         PagePattern::Feed
+    } else if doc.source == sem_core::SourceKind::Pdf {
+        PagePattern::Document
     } else if doc.pattern == PagePattern::Error {
         PagePattern::Error
     } else {
@@ -87,7 +114,13 @@ pub fn classify_document(doc: &mut Document) -> ClassificationReport {
     doc.pattern = pattern;
 
     // --- 3. placement: the primary-action exception (§13.3) ---
-    let promoted = apply_placement(doc, pattern, &features);
+    let promoted = if ours {
+        doc.forms
+            .iter()
+            .any(|f| f.placement == InputPlacement::PrimaryContent)
+    } else {
+        apply_placement(doc, pattern, &features)
+    };
 
     // --- 4. login walls and auth support (§14.2, §14.3) ---
     detect_login_wall(doc);
@@ -146,7 +179,17 @@ fn apply_placement(doc: &mut Document, pattern: PagePattern, f: &Features) -> bo
 
 /// Detect a login wall or paywall and place the truncation banner (§14.2).
 fn detect_login_wall(doc: &mut Document) {
-    let has_login_form = doc.forms.iter().any(|f| f.intent.value == FormIntent::Login);
+    // An internal page is ours. Running wall detection over `sem://help` — which
+    // *documents* how CAPTCHAs and login walls are handled — flagged the help page as
+    // CAPTCHA-blocked and truncated, and gave `--dump sem://help` a failing exit code.
+    if doc.source == sem_core::SourceKind::Internal {
+        return;
+    }
+
+    let has_login_form = doc
+        .forms
+        .iter()
+        .any(|f| f.intent.value == FormIntent::Login);
     let text = doc.plain_text();
 
     // Truncation markers. Structural and multilingual, never per-site.
@@ -174,17 +217,16 @@ fn detect_login_wall(doc: &mut Document) {
         } else {
             AuthSupport::OAuthRedirect
         };
-        doc.capabilities.note(
-            NoteCode::Other,
-            doc.capabilities.auth.explain(),
-        );
+        doc.capabilities
+            .note(NoteCode::Other, doc.capabilities.auth.explain());
     }
 
     // A CAPTCHA is worth calling out precisely, because no amount of retrying helps.
     if looks_like_captcha(&text) {
         doc.capabilities.auth = AuthSupport::CaptchaBlocked;
         doc.capabilities.content_truncated = true;
-        doc.capabilities.note(NoteCode::Other, AuthSupport::CaptchaBlocked.explain());
+        doc.capabilities
+            .note(NoteCode::Other, AuthSupport::CaptchaBlocked.explain());
     }
 
     // Only *derive* a status when the caller has not already established one. A network
@@ -211,12 +253,21 @@ fn insert_truncation_banner(doc: &mut Document) {
     };
     let banner = sem_core::Node::new(
         sem_core::NodeId(u64::MAX),
-        NodeKind::Status { level: StatusLevel::Truncation, message: SafeText::sanitize(message) },
+        NodeKind::Status {
+            level: StatusLevel::Truncation,
+            message: SafeText::sanitize(message),
+        },
     );
     if let Some(children) = doc.root.children_mut() {
         // At the end of the reading stream, which is where the content stops.
         if !children.iter().any(|c| {
-            matches!(c.kind, NodeKind::Status { level: StatusLevel::Truncation, .. })
+            matches!(
+                c.kind,
+                NodeKind::Status {
+                    level: StatusLevel::Truncation,
+                    ..
+                }
+            )
         }) {
             children.push(banner);
         }
@@ -226,14 +277,33 @@ fn insert_truncation_banner(doc: &mut Document) {
 /// Phrases that mark content cut short. Multilingual, structural, never per-site.
 fn has_truncation_marker(text: &str) -> bool {
     const MARKERS: &[&str] = &[
-        "continue reading", "read the full", "subscribe to continue", "subscribe to read",
-        "sign in to continue", "log in to continue", "log in to read", "sign in to read",
-        "members only", "for subscribers", "this article is for", "unlock this article",
-        "create a free account to", "register to continue",
-        "登录后继续", "订阅后阅读", "仅限会员", "登录查看",
-        "जारी रखने के लिए", "पूरा लेख पढ़ें", "सदस्यता लें",
-        "inicia sesión para continuar", "suscríbete para seguir leyendo", "solo para suscriptores",
-        "سجل الدخول للمتابعة", "اشترك للقراءة", "للمشتركين فقط",
+        "continue reading",
+        "read the full",
+        "subscribe to continue",
+        "subscribe to read",
+        "sign in to continue",
+        "log in to continue",
+        "log in to read",
+        "sign in to read",
+        "members only",
+        "for subscribers",
+        "this article is for",
+        "unlock this article",
+        "create a free account to",
+        "register to continue",
+        "登录后继续",
+        "订阅后阅读",
+        "仅限会员",
+        "登录查看",
+        "जारी रखने के लिए",
+        "पूरा लेख पढ़ें",
+        "सदस्यता लें",
+        "inicia sesión para continuar",
+        "suscríbete para seguir leyendo",
+        "solo para suscriptores",
+        "سجل الدخول للمتابعة",
+        "اشترك للقراءة",
+        "للمشتركين فقط",
     ];
     let lower = text.to_lowercase();
     MARKERS.iter().any(|m| lower.contains(m))
@@ -260,19 +330,46 @@ fn abrupt_truncation(text: &str) -> bool {
     !ends_properly && last.len() > 120
 }
 
+/// The most words a page can have and still be nothing but a CAPTCHA challenge.
+///
+/// Real challenge pages are a sentence, a widget, and a button. An article that *mentions*
+/// CAPTCHAs — a security write-up, a release note, this browser's own documentation — is
+/// far longer, and calling it "blocked" would hide content the reader can plainly see.
+const MAX_CAPTCHA_WALL_WORDS: usize = 150;
+
 fn looks_like_captcha(text: &str) -> bool {
+    // The length test comes first: it is the cheap one, and it is the one that decides.
+    if text.split_whitespace().count() > MAX_CAPTCHA_WALL_WORDS {
+        return false;
+    }
     let lower = text.to_lowercase();
-    ["captcha", "i'm not a robot", "verify you are human", "unusual traffic", "are you a robot"]
-        .iter()
-        .any(|m| lower.contains(m))
+    [
+        "captcha",
+        "i'm not a robot",
+        "verify you are human",
+        "unusual traffic",
+        "are you a robot",
+    ]
+    .iter()
+    .any(|m| lower.contains(m))
 }
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use sem_core::{
-        Field, FieldId, FieldKind, Form, FormId, IdGen, Inference, InferenceSource, Node,
-        NodeKind, SourceKind, Span, SubmitButton,
+        Field, FieldId, FieldKind, Form, FormId, IdGen, Inference, InferenceSource, Node, NodeKind,
+        SourceKind, Span, SubmitButton,
     };
     use url::Url;
 
@@ -281,7 +378,14 @@ mod tests {
         let mut g = IdGen::new();
         let children: Vec<Node> = paragraphs
             .iter()
-            .map(|p| Node::new(g.node(), NodeKind::Paragraph { spans: vec![Span::text(*p)] }))
+            .map(|p| {
+                Node::new(
+                    g.node(),
+                    NodeKind::Paragraph {
+                        spans: vec![Span::text(*p)],
+                    },
+                )
+            })
             .collect();
         d.root = Node::new(g.node(), NodeKind::Article { children });
         d
@@ -325,8 +429,16 @@ mod tests {
         let mut d = doc_with(&["Some page content here."]);
         d.forms = vec![login_form(0), search_form(1)];
         classify_document(&mut d);
-        let login = d.forms.iter().find(|f| f.intent.value == FormIntent::Login).unwrap();
-        let search = d.forms.iter().find(|f| f.intent.value == FormIntent::Search).unwrap();
+        let login = d
+            .forms
+            .iter()
+            .find(|f| f.intent.value == FormIntent::Login)
+            .unwrap();
+        let search = d
+            .forms
+            .iter()
+            .find(|f| f.intent.value == FormIntent::Search)
+            .unwrap();
         assert!(login.expanded, "Login must start expanded (§13.2)");
         assert!(!search.expanded);
         assert_eq!(login.label.value, "Login");
@@ -356,19 +468,27 @@ mod tests {
         for i in 0..12 {
             children.push(Node::new(
                 g.node(),
-                NodeKind::Heading { level: 3, spans: vec![Span::text(format!("Result {i}"))] },
+                NodeKind::Heading {
+                    level: 3,
+                    spans: vec![Span::text(format!("Result {i}"))],
+                },
             ));
             children.push(Node::new(
                 g.node(),
                 NodeKind::Paragraph {
-                    spans: vec![Span::text(format!("A snippet of text for result number {i}."))],
+                    spans: vec![Span::text(format!(
+                        "A snippet of text for result number {i}."
+                    ))],
                 },
             ));
         }
         d.root = Node::new(g.node(), NodeKind::Article { children });
         d.forms = vec![search_form(0)];
         let report = classify_document(&mut d);
-        assert!(!report.promoted_form, "the form must demote once results exist");
+        assert!(
+            !report.promoted_form,
+            "the form must demote once results exist"
+        );
         assert!(d.primary_form().is_none());
         assert!(!d.policy().form_as_content);
     }
@@ -387,7 +507,11 @@ mod tests {
 
         let mut banner = None;
         d.root.walk(&mut |n| {
-            if let NodeKind::Status { level: StatusLevel::Truncation, message } = &n.kind {
+            if let NodeKind::Status {
+                level: StatusLevel::Truncation,
+                message,
+            } = &n.kind
+            {
                 banner = Some(message.to_string());
             }
         });
@@ -405,7 +529,9 @@ mod tests {
         ] {
             assert!(has_truncation_marker(marker), "{marker:?}");
         }
-        assert!(!has_truncation_marker("An ordinary paragraph of article text."));
+        assert!(!has_truncation_marker(
+            "An ordinary paragraph of article text."
+        ));
     }
 
     #[test]
@@ -434,6 +560,42 @@ mod tests {
     }
 
     #[test]
+    fn an_article_that_merely_mentions_captchas_is_not_a_captcha_wall() {
+        // The false positive this prevents: a security write-up, a release note, or this
+        // browser's own help page — which documents CAPTCHA handling — being reported as
+        // blocked, hiding content the reader can see perfectly well.
+        let long = "Automated challenges have a long history on the web. ".repeat(20);
+        let mut d = doc_with(&[
+            &long,
+            "The most common of these is the CAPTCHA, which asks the visitor to verify \
+             you are human before continuing, and which this browser cannot solve.",
+            &long,
+        ]);
+        classify_document(&mut d);
+        assert_ne!(
+            d.capabilities.auth,
+            AuthSupport::CaptchaBlocked,
+            "a long article mentioning CAPTCHAs is not a CAPTCHA wall"
+        );
+        assert!(!d.capabilities.content_truncated);
+    }
+
+    #[test]
+    fn an_internal_page_is_never_treated_as_a_wall() {
+        // `sem://help` describes login walls, paywalls, and CAPTCHAs. Detection ran over
+        // it and reported the help page itself as blocked and truncated.
+        let mut d = doc_with(&[
+            "Press o to continue in your graphical browser when a CAPTCHA blocks a page, \
+             or when a login wall needs JavaScript. Continue reading…",
+        ]);
+        d.source = sem_core::SourceKind::Internal;
+        classify_document(&mut d);
+        assert_eq!(d.capabilities.auth, AuthSupport::Unknown);
+        assert!(!d.capabilities.content_truncated);
+        assert!(!d.status.is_problem(), "got {:?}", d.status);
+    }
+
+    #[test]
     fn a_login_required_page_with_no_usable_form_says_which_kind() {
         // §14.3: never present a login form that cannot succeed.
         let mut d = doc_with(&["You must be signed in to view this page."]);
@@ -441,7 +603,11 @@ mod tests {
         d.capabilities.js_required = true;
         classify_document(&mut d);
         assert_eq!(d.capabilities.auth, AuthSupport::JsLoginWidget);
-        assert!(d.capabilities.notes.iter().any(|n| n.detail.as_str().contains("JavaScript")));
+        assert!(d
+            .capabilities
+            .notes
+            .iter()
+            .any(|n| n.detail.as_str().contains("JavaScript")));
     }
 
     #[test]
@@ -471,9 +637,58 @@ mod tests {
     }
 
     #[test]
+    fn a_page_we_built_keeps_everything_it_declared() {
+        // An internal page is not a page we found; its builder already knows the pattern,
+        // the form's intent, and where the form belongs. Re-scoring it on structure sent
+        // the start page — a search box and four lines of prose — out as an "article"
+        // with its one input demoted to a panel that deliberately filters it out, so the
+        // content pane rendered a "see the inputs panel" marker beside an empty panel.
+        let mut d = doc_with(&["A semantic terminal browser."]);
+        d.source = SourceKind::Internal;
+        d.pattern = PagePattern::PrimaryAction;
+
+        let mut ids = sem_core::IdGen::new();
+        let mut form = sem_core::Form::new(
+            ids.form(),
+            url::Url::parse("tbro://search").expect("literal"),
+        );
+        form.placement = InputPlacement::PrimaryContent;
+        form.expanded = true;
+        form.intent = sem_core::Inference::with_confidence(
+            FormIntent::Search,
+            sem_core::InferenceSource::ExplicitLabel,
+            0.99,
+        );
+        form.label = sem_core::Inference::new(
+            "Search the web".into(),
+            sem_core::InferenceSource::ExplicitLabel,
+        );
+        d.forms.push(form);
+
+        classify_document(&mut d);
+
+        assert_eq!(d.pattern, PagePattern::PrimaryAction, "the pattern stands");
+        assert_eq!(d.forms[0].placement, InputPlacement::PrimaryContent);
+        assert!(d.forms[0].expanded);
+        assert_eq!(d.forms[0].label.value, "Search the web", "our own label");
+    }
+
+    #[test]
+    fn a_page_we_found_is_still_classified_normally() {
+        // The carve-out is keyed on the source, not on the presence of a form: an
+        // ordinary page must not inherit whatever its `Document` happened to be built
+        // with.
+        let long = "A perfectly ordinary paragraph of article prose that ends here. ".repeat(20);
+        let mut d = doc_with(&[&long]);
+        d.pattern = PagePattern::PrimaryAction;
+        classify_document(&mut d);
+        assert_eq!(d.pattern, PagePattern::Article, "structure decides");
+    }
+
+    #[test]
     fn an_ordinary_article_is_not_flagged_as_walled() {
-        let long = "A perfectly ordinary paragraph of article prose that ends properly. "
-            .repeat(20);
+        let long =
+            "A perfectly ordinary paragraph of article prose that ends properly. ".repeat(20);
         let mut d = doc_with(&[&long]);
         classify_document(&mut d);
         assert!(!d.capabilities.login_required);

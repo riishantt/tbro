@@ -187,11 +187,15 @@ impl Palette {
     /// Headings carry weight as well as colour, so the hierarchy survives without it.
     #[must_use]
     pub fn heading_style(&self, level: u8) -> Style {
-        let base = Style::default().fg(self.heading).add_modifier(Modifier::BOLD);
+        let base = Style::default()
+            .fg(self.heading)
+            .add_modifier(Modifier::BOLD);
         match level {
             1 => base.add_modifier(Modifier::UNDERLINED),
             2 => base,
-            _ => Style::default().fg(self.heading).add_modifier(Modifier::BOLD),
+            _ => Style::default()
+                .fg(self.heading)
+                .add_modifier(Modifier::BOLD),
         }
     }
 
@@ -199,7 +203,9 @@ impl Palette {
     /// findable in monochrome.
     #[must_use]
     pub fn link_style(&self) -> Style {
-        Style::default().fg(self.link).add_modifier(Modifier::UNDERLINED)
+        Style::default()
+            .fg(self.link)
+            .add_modifier(Modifier::UNDERLINED)
     }
 
     #[must_use]
@@ -218,7 +224,9 @@ impl Palette {
 
     #[must_use]
     pub fn input_active_style(&self) -> Style {
-        Style::default().fg(self.input_active).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.input_active)
+            .add_modifier(Modifier::BOLD)
     }
 
     #[must_use]
@@ -243,7 +251,9 @@ impl Palette {
 
     #[must_use]
     pub fn border_focused_style(&self) -> Style {
-        Style::default().fg(self.heading).add_modifier(Modifier::BOLD)
+        Style::default()
+            .fg(self.heading)
+            .add_modifier(Modifier::BOLD)
     }
 
     #[must_use]
@@ -275,7 +285,11 @@ impl Palette {
     /// *and* stays legible without one, and a link keeps its underline in every theme.
     #[must_use]
     pub fn span_style(&self, style: sem_core::Style, is_link: bool) -> Style {
-        let mut s = if style.code { self.code_style() } else { self.body() };
+        let mut s = if style.code {
+            self.code_style()
+        } else {
+            self.body()
+        };
         if style.bold {
             s = s.add_modifier(Modifier::BOLD);
         }
@@ -304,9 +318,9 @@ impl Palette {
             sem_core::StatusLevel::Info => self.dim_style(),
             sem_core::StatusLevel::Warning => self.warning_style(),
             sem_core::StatusLevel::Error => self.error_style(),
-            sem_core::StatusLevel::Truncation => {
-                Style::default().fg(self.warning).add_modifier(Modifier::BOLD)
-            }
+            sem_core::StatusLevel::Truncation => Style::default()
+                .fg(self.warning)
+                .add_modifier(Modifier::BOLD),
         }
     }
 }
@@ -322,11 +336,21 @@ pub fn no_color() -> bool {
 /// True when the terminal claims not to support colour at all.
 #[must_use]
 pub fn term_is_dumb() -> bool {
-    std::env::var("TERM").map(|t| t == "dumb" || t.is_empty()).unwrap_or(false)
+    std::env::var("TERM").is_ok_and(|t| t == "dumb" || t.is_empty())
 }
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -347,7 +371,10 @@ mod tests {
     fn monochrome_carries_meaning_without_colour() {
         let p = Palette::monochrome();
         // Selection must still be visible.
-        assert!(p.selection_style().add_modifier.contains(Modifier::REVERSED));
+        assert!(p
+            .selection_style()
+            .add_modifier
+            .contains(Modifier::REVERSED));
         // Headings must still stand out.
         assert!(p.heading_style(1).add_modifier.contains(Modifier::BOLD));
         // Links must still be findable.
@@ -370,7 +397,10 @@ mod tests {
         for t in Theme::all() {
             for level in 1..=6 {
                 assert!(
-                    Palette::resolve(*t).heading_style(level).add_modifier.contains(Modifier::BOLD),
+                    Palette::resolve(*t)
+                        .heading_style(level)
+                        .add_modifier
+                        .contains(Modifier::BOLD),
                     "{t:?} h{level}"
                 );
             }
@@ -380,14 +410,29 @@ mod tests {
     #[test]
     fn semantic_styles_map_to_terminal_modifiers() {
         let p = Palette::dark();
-        let bold = sem_core::Style { bold: true, ..sem_core::Style::plain() };
-        assert!(p.span_style(bold, false).add_modifier.contains(Modifier::BOLD));
+        let bold = sem_core::Style {
+            bold: true,
+            ..sem_core::Style::plain()
+        };
+        assert!(p
+            .span_style(bold, false)
+            .add_modifier
+            .contains(Modifier::BOLD));
 
-        let code = sem_core::Style { code: true, ..sem_core::Style::plain() };
+        let code = sem_core::Style {
+            code: true,
+            ..sem_core::Style::plain()
+        };
         assert_eq!(p.span_style(code, false).fg, Some(p.code));
 
-        let strike = sem_core::Style { strike: true, ..sem_core::Style::plain() };
-        assert!(p.span_style(strike, false).add_modifier.contains(Modifier::CROSSED_OUT));
+        let strike = sem_core::Style {
+            strike: true,
+            ..sem_core::Style::plain()
+        };
+        assert!(p
+            .span_style(strike, false)
+            .add_modifier
+            .contains(Modifier::CROSSED_OUT));
 
         // A link overrides colour but keeps the other modifiers.
         let linked = p.span_style(bold, true);
@@ -413,7 +458,10 @@ mod tests {
         // SAFETY-free: this is a test-only environment mutation, restored below.
         std::env::set_var("NO_COLOR", "1");
         assert!(no_color());
-        assert!(Palette::resolve(Theme::Dark).monochrome, "NO_COLOR must override the theme");
+        assert!(
+            Palette::resolve(Theme::Dark).monochrome,
+            "NO_COLOR must override the theme"
+        );
 
         std::env::set_var("NO_COLOR", "");
         assert!(!no_color(), "an empty value does not enable it");

@@ -43,6 +43,9 @@ pub struct ExtractCtx<'a> {
     pub truncated: bool,
     /// Current recursion depth, against [`MAX_EXTRACT_DEPTH`].
     depth: u16,
+    /// Images already emitted, so walking a `<figure>`'s remaining children cannot emit
+    /// one of them a second time.
+    consumed_images: std::collections::HashSet<NodeRef>,
 }
 
 /// How deep the extractor will recurse before flattening the rest to text.
@@ -80,6 +83,7 @@ impl<'a> ExtractCtx<'a> {
             max_nodes,
             truncated: false,
             depth: 0,
+            consumed_images: std::collections::HashSet::new(),
         }
     }
 
@@ -135,7 +139,9 @@ fn content_root(ctx: &ExtractCtx<'_>, body: NodeRef) -> NodeRef {
     if !ctx.boilerplate.may_narrow {
         return body;
     }
-    let Some(root) = ctx.boilerplate.content_root else { return body };
+    let Some(root) = ctx.boilerplate.content_root else {
+        return body;
+    };
     if root == body {
         return body;
     }
@@ -186,7 +192,10 @@ fn flush_inline(
     let taken = std::mem::take(spans);
     let mut node = ctx.node(NodeKind::Paragraph { spans: taken });
     if let Some(a) = anchor {
-        node = node.with_meta(NodeMetadata { anchor: Some(a), ..NodeMetadata::default() });
+        node = node.with_meta(NodeMetadata {
+            anchor: Some(a),
+            ..NodeMetadata::default()
+        });
     }
     out.push(node);
 }
@@ -225,9 +234,8 @@ fn walk(ctx: &mut ExtractCtx<'_>, r: NodeRef, out: &mut Vec<Node>, pending: &mut
         return;
     }
     ctx.depth += 1;
-    let result = walk_inner(ctx, r, out, pending);
+    walk_inner(ctx, r, out, pending);
     ctx.depth -= 1;
-    result
 }
 
 fn walk_inner(ctx: &mut ExtractCtx<'_>, r: NodeRef, out: &mut Vec<Node>, pending: &mut Vec<Span>) {
@@ -271,11 +279,11 @@ fn walk_inner(ctx: &mut ExtractCtx<'_>, r: NodeRef, out: &mut Vec<Node>, pending
             match tag.as_str() {
                 // ---- inline ----
                 "a" | "b" | "strong" | "i" | "em" | "u" | "s" | "strike" | "del" | "ins"
-                | "code" | "kbd" | "samp" | "var" | "mark" | "sup" | "sub" | "small"
-                | "span" | "abbr" | "cite" | "q" | "time" | "bdi" | "bdo" | "font"
-                | "label" | "output" | "data" | "ruby" | "rt" | "rp" => {
+                | "code" | "kbd" | "samp" | "var" | "mark" | "sup" | "sub" | "small" | "span"
+                | "abbr" | "cite" | "q" | "time" | "bdi" | "bdo" | "font" | "label" | "output"
+                | "data" | "ruby" | "rt" | "rp" => {
                     let spans = inline_spans(ctx, r, Style::plain());
-                    pending.extend(spans);
+                    extend_inline(pending, spans);
                 }
                 "br" => pending.push(Span::text("\n")),
                 "wbr" => {}
@@ -344,7 +352,11 @@ fn walk_inner(ctx: &mut ExtractCtx<'_>, r: NodeRef, out: &mut Vec<Node>, pending
                         .unwrap_or(1);
                     let items = list_items(ctx, r);
                     if !items.is_empty() {
-                        let mut n = ctx.node(NodeKind::List { ordered, start, items });
+                        let mut n = ctx.node(NodeKind::List {
+                            ordered,
+                            start,
+                            items,
+                        });
                         n = attach_meta(n, &tag, anchor, ctx.dom, r);
                         out.push(n);
                     }
@@ -353,8 +365,11 @@ fn walk_inner(ctx: &mut ExtractCtx<'_>, r: NodeRef, out: &mut Vec<Node>, pending
                     flush_inline(ctx, pending, out, None);
                     let items = definition_items(ctx, r);
                     if !items.is_empty() {
-                        let mut n =
-                            ctx.node(NodeKind::List { ordered: false, start: 1, items });
+                        let mut n = ctx.node(NodeKind::List {
+                            ordered: false,
+                            start: 1,
+                            items,
+                        });
                         n = attach_meta(n, &tag, anchor, ctx.dom, r);
                         out.push(n);
                     }
@@ -372,7 +387,15 @@ fn walk_inner(ctx: &mut ExtractCtx<'_>, r: NodeRef, out: &mut Vec<Node>, pending
                     walk_children(ctx, r, out, pending);
                     flush_inline(ctx, pending, out, None);
                 }
-                "td" | "th" | "tbody" | "thead" | "tfoot" | "colgroup" | "col" => {
+                // Cells of a layout table being flattened. Two adjacent cells are two
+                // boxes on screen and never form one word, so a cell opens with a space
+                // when inline text is already pending — otherwise a masthead's
+                // `submit`-cell and `login`-cell collapse into `submitlogin`.
+                "td" | "th" => {
+                    separate_cell(pending);
+                    walk_children(ctx, r, out, pending);
+                }
+                "tbody" | "thead" | "tfoot" | "colgroup" | "col" => {
                     walk_children(ctx, r, out, pending);
                 }
 
@@ -402,7 +425,7 @@ fn walk_inner(ctx: &mut ExtractCtx<'_>, r: NodeRef, out: &mut Vec<Node>, pending
                 }
                 "picture" => {
                     flush_inline(ctx, pending, out, None);
-                    if let Some(img) = ctx.dom.find_tag(r, "img") {
+                    if let Some(img) = visible_img(ctx, r) {
                         if let Some(n) = image_node(ctx, img, None) {
                             out.push(n);
                         }
@@ -449,8 +472,8 @@ fn walk_inner(ctx: &mut ExtractCtx<'_>, r: NodeRef, out: &mut Vec<Node>, pending
                     flush_inline(ctx, &mut inner_pending, &mut inner, None);
                     out.extend(inner);
                 }
-                "input" | "select" | "textarea" | "button" | "option" | "optgroup"
-                | "datalist" | "fieldset" | "legend" => {
+                "input" | "select" | "textarea" | "button" | "option" | "optgroup" | "datalist"
+                | "fieldset" | "legend" => {
                     // Handled by the forms extractor. `<legend>` text would otherwise be
                     // duplicated between the reading stream and the form group.
                     if tag == "fieldset" {
@@ -484,10 +507,14 @@ fn walk_inner(ctx: &mut ExtractCtx<'_>, r: NodeRef, out: &mut Vec<Node>, pending
                     // A container with an accessible role worth keeping becomes a Group so
                     // the metadata survives; otherwise its children are inlined.
                     let role = ctx.dom.node(r).attr("role").map(str::to_ascii_lowercase);
-                    let keep_group = matches!(tag.as_str(), "article" | "aside" | "header" | "footer")
-                        || role.as_deref().is_some_and(|x| {
-                            matches!(x, "region" | "complementary" | "banner" | "contentinfo" | "log")
-                        });
+                    let keep_group =
+                        matches!(tag.as_str(), "article" | "aside" | "header" | "footer")
+                            || role.as_deref().is_some_and(|x| {
+                                matches!(
+                                    x,
+                                    "region" | "complementary" | "banner" | "contentinfo" | "log"
+                                )
+                            });
                     if keep_group {
                         flush_inline(ctx, pending, out, None);
                         let children = flatten(ctx, r);
@@ -524,7 +551,12 @@ fn attach_meta(mut n: Node, tag: &str, anchor: Option<String>, dom: &Dom, r: Nod
             Some("auto") => Some(sem_core::Direction::Auto),
             _ => None,
         },
-        item_type: node.attr("itemtype").and_then(|t| t.rsplit('/').next().map(str::to_string)),
+        item_type: node
+            .attr("itemtype")
+            .and_then(|t| t.rsplit('/').next().map(str::to_string)),
+        // The zapper's anchor back to the markup. Recorded for every block that came
+        // from an element, because the user may point at any of them.
+        zap_path: dom.zap_path_of(r),
     };
     if !meta.is_empty() {
         n = n.with_meta(meta);
@@ -568,11 +600,14 @@ fn collect_inline(
         DomNodeKind::Text => {
             let text = collapse_html_whitespace(&node.text);
             let text = trim_redundant_lead(&text, spans_end_in_space(out));
-            if !text.is_empty() && !(text == " " && out.is_empty()) {
+            if !(text.is_empty() || text == " " && out.is_empty()) {
                 let safe = ctx.safe(&text);
                 if !safe.is_empty() {
                     let mut sp = Span::styled(safe, style);
                     sp.link = link;
+                    if needs_rank_separator(out, &text) || touches_another_link(out, &sp) {
+                        out.push(Span::text(" "));
+                    }
                     out.push(sp);
                 }
             }
@@ -604,7 +639,11 @@ fn collect_inline(
             }
 
             let style = style.merge(style_for(&tag));
-            let link = if tag == "a" { ctx.links.id_for(r).or(link) } else { link };
+            let link = if tag == "a" {
+                ctx.links.id_for(r).or(link)
+            } else {
+                link
+            };
 
             let children: Vec<NodeRef> = ctx.dom.children(r).to_vec();
             for c in children {
@@ -621,6 +660,76 @@ fn spans_end_in_space(spans: &[Span]) -> bool {
         None => true,
         Some(s) => s.text.as_str().ends_with(char::is_whitespace) || s.text.is_empty(),
     }
+}
+
+/// Whether a list rank needs a space after it that a stylesheet was supposed to supply.
+///
+/// `<span class="rank">1.</span><span><a>Title</a></span>` has no whitespace in it at all:
+/// the gap a browser shows comes from CSS padding, and this browser has no CSS. Rendering
+/// it literally gives `1.Nvidia agrees…`, which reads as one word.
+///
+/// The rule is deliberately narrow, because inserting spaces on a general hunch about
+/// element boundaries is rendering layout — the one thing this browser does not do. Three
+/// conditions, all required:
+///
+/// 1. The previous span is *only* one to three digits and a dot, so `e.g.` and a sentence
+///    ending in a number are untouched.
+/// 2. It is the **first** span of the block. A rank opens its row; `Costs <span>12.</span>`
+///    does not, which is what keeps a price split across elements from gaining a space.
+/// 3. Something follows it.
+///
+/// Condition 2 is what lets a numeric headline through: `1.` followed by
+/// `507 Mechanical Movements` is a rank and a title, while `12.` `99` mid-sentence is a
+/// number, and the position tells them apart where the characters cannot.
+fn needs_rank_separator(previous: &[Span], next: &str) -> bool {
+    let [only] = previous else {
+        return false;
+    };
+    let text = only.text.as_str();
+    let is_rank = text.strip_suffix('.').is_some_and(|head| {
+        !head.is_empty() && head.len() <= 3 && head.chars().all(|c| c.is_ascii_digit())
+    });
+    is_rank && next.chars().next().is_some_and(|c| !c.is_whitespace())
+}
+
+/// Open a flattened table cell, keeping it from fusing with the cell before it.
+///
+/// Only ever adds a space, and only between two cells whose text would otherwise touch.
+fn separate_cell(pending: &mut Vec<Span>) {
+    if pending
+        .last()
+        .is_some_and(|s| s.text.as_str().ends_with(|c: char| !c.is_whitespace()))
+    {
+        pending.push(Span::text(" "));
+    }
+}
+
+/// Append an inline run, separating it from a preceding list rank or a different link.
+fn extend_inline(pending: &mut Vec<Span>, spans: Vec<Span>) {
+    if let Some(first) = spans.first() {
+        if needs_rank_separator(pending, first.text.as_str())
+            || touches_another_link(pending, first)
+        {
+            pending.push(Span::text(" "));
+        }
+    }
+    pending.extend(spans);
+}
+
+/// Would this run fuse onto the end of a *different* link?
+///
+/// Two anchors with different destinations are two things the reader can choose between,
+/// and `<b><a>Hacker News</a></b><a>new</a>` must not read as one word `Hacker Newsnew`.
+/// The source separates them with a margin, which is CSS and therefore invisible here;
+/// their being distinct links is not. Both spans must carry a link, so ordinary prose
+/// running into an anchor mid-sentence is untouched.
+fn touches_another_link(pending: &[Span], next: &Span) -> bool {
+    let (Some(prev), Some(id)) = (pending.last(), next.link) else {
+        return false;
+    };
+    prev.link.is_some_and(|p| p != id)
+        && prev.text.as_str().ends_with(|c: char| !c.is_whitespace())
+        && next.text.as_str().starts_with(|c: char| !c.is_whitespace())
 }
 
 /// Drop a leading space that would double one already present.
@@ -713,12 +822,21 @@ fn definition_items(ctx: &mut ExtractCtx<'_>, dl: NodeRef) -> Vec<Node> {
         }
         let cn = ctx.dom.node(c);
         if cn.is_element("dt") {
-            let spans = inline_spans(ctx, c, Style { bold: true, ..Style::plain() });
+            let spans = inline_spans(
+                ctx,
+                c,
+                Style {
+                    bold: true,
+                    ..Style::plain()
+                },
+            );
             if spans.iter().all(Span::is_blank) {
                 continue;
             }
             let para = ctx.node(NodeKind::Paragraph { spans });
-            let item = ctx.node(NodeKind::ListItem { children: vec![para] });
+            let item = ctx.node(NodeKind::ListItem {
+                children: vec![para],
+            });
             items.push(item);
         } else if cn.is_element("dd") {
             let inner = flatten(ctx, c);
@@ -792,16 +910,119 @@ fn is_layout_table(dom: &Dom, table: NodeRef) -> bool {
         return false;
     }
 
-    // No headers, and cells that contain blocks rather than values.
+    // No headers, and only one row. A single row of values with nothing naming the
+    // columns is not a table of anything — it is a strip of page laid out side by side,
+    // which is exactly what a site's masthead is.
+    if rows.len() == 1 {
+        return true;
+    }
+
+    // No headers, and the rows do not agree on how many cells they have. A data table's
+    // rows are the same shape by construction: that is what makes a column a column.
+    // Scaffolding alternates — a row of content, a row of detail beneath it, a spacer —
+    // and the rank/title/subtext rhythm of a link aggregator is the canonical case. Rows
+    // are counted by their own cells, before `colspan`, because a cell spanning two
+    // columns to hold one value is itself the shape of a layout.
+    if !cell_counts_agree(dom, &rows) {
+        return true;
+    }
+
+    // No headers. Now the question is whether the cells hold *values* or whole regions of
+    // page, and the answer is not "does a cell contain a block element" — nearly every CMS
+    // wraps a table cell's text in a `<p>`, and treating that as scaffolding flattened
+    // real data tables into one long column of stray words.
     rows.iter().any(|r| {
-        dom.children(*r).iter().any(|c| {
-            dom.descendants(*c).skip(1).any(|d| {
-                dom.node(d).tag().is_some_and(|t| {
-                    matches!(t.as_ref(), "div" | "form" | "ul" | "ol" | "p" | "section" | "article")
-                })
-            })
-        })
+        dom.children(*r)
+            .iter()
+            .any(|c| cell_holds_a_region(dom, *c))
     })
+}
+
+/// Do the rows agree on how many cells they have?
+///
+/// A data table answers yes by construction — every row has one cell per column, and that
+/// correspondence is the only thing that makes the grid mean anything. Layout tables
+/// answer no: they alternate row shapes, span cells across columns to hold a single
+/// value, and use empty rows as vertical spacing.
+///
+/// The threshold is a majority rather than unanimity because a genuine data table may
+/// carry the odd full-width section-header row inside its body, and that should not cost
+/// it its grid.
+fn cell_counts_agree(dom: &Dom, rows: &[NodeRef]) -> bool {
+    /// Share of rows that must have the modal cell count for the table to be a grid.
+    const AGREEMENT: f32 = 0.7;
+
+    let counts: Vec<usize> = rows
+        .iter()
+        .map(|r| {
+            dom.children(*r)
+                .iter()
+                .filter(|c| dom.node(**c).is_element("td") || dom.node(**c).is_element("th"))
+                .count()
+        })
+        .collect();
+    if counts.is_empty() {
+        return false;
+    }
+
+    let modal = counts
+        .iter()
+        .map(|c| (c, counts.iter().filter(|o| *o == c).count()))
+        .max_by_key(|(_, n)| *n)
+        .map_or(0, |(_, n)| n);
+    modal as f32 >= counts.len() as f32 * AGREEMENT
+}
+
+/// Whether a table cell holds a region of page rather than a value.
+///
+/// Three signals, any of which is decisive:
+///
+/// * A **structural** element — a form, a list, a landmark, a heading. None of those
+///   belong inside a value, and all of them are common in a page laid out with a table.
+/// * **More than one** block child. A single `<p>` around a cell's text is a CMS habit;
+///   two paragraphs is prose.
+/// * A **lot of text**. A cell holding a screenful is a column of the page.
+fn cell_holds_a_region(dom: &Dom, cell: NodeRef) -> bool {
+    const STRUCTURAL: &[&str] = &[
+        "form",
+        "ul",
+        "ol",
+        "dl",
+        "section",
+        "article",
+        "nav",
+        "aside",
+        "header",
+        "footer",
+        "figure",
+        "blockquote",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+    ];
+    /// Characters past which a cell is a region of page, not a value.
+    const MAX_VALUE_CHARS: usize = 400;
+
+    let mut blocks = 0usize;
+    for d in dom.descendants(cell).skip(1) {
+        let Some(tag) = dom.node(d).tag() else {
+            continue;
+        };
+        let tag = tag.as_ref();
+        if STRUCTURAL.contains(&tag) {
+            return true;
+        }
+        if matches!(tag, "div" | "p") {
+            blocks += 1;
+            if blocks > 1 {
+                return true;
+            }
+        }
+    }
+    dom.collapsed_text(cell).chars().count() > MAX_VALUE_CHARS
 }
 
 fn table_node(ctx: &mut ExtractCtx<'_>, table: NodeRef) -> Option<Node> {
@@ -826,10 +1047,23 @@ fn table_node(ctx: &mut ExtractCtx<'_>, table: NodeRef) -> Option<Node> {
             if !is_th && !cn.is_element("td") {
                 continue;
             }
-            let colspan = cn.attr("colspan").and_then(|v| v.parse().ok()).unwrap_or(1u16).clamp(1, 64);
-            let rowspan = cn.attr("rowspan").and_then(|v| v.parse().ok()).unwrap_or(1u16).clamp(1, 64);
+            let colspan = cn
+                .attr("colspan")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1u16)
+                .clamp(1, 64);
+            let rowspan = cn
+                .attr("rowspan")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(1u16)
+                .clamp(1, 64);
             let spans = inline_spans(ctx, c, Style::plain());
-            row.cells.push(Cell { spans, colspan, rowspan, header: is_th });
+            row.cells.push(Cell {
+                spans,
+                colspan,
+                rowspan,
+                header: is_th,
+            });
         }
         if row.cells.is_empty() {
             continue;
@@ -845,7 +1079,11 @@ fn table_node(ctx: &mut ExtractCtx<'_>, table: NodeRef) -> Option<Node> {
     if head.is_empty() && body.is_empty() {
         return None;
     }
-    Some(ctx.node(NodeKind::Table { caption, head, body }))
+    Some(ctx.node(NodeKind::Table {
+        caption,
+        head,
+        body,
+    }))
 }
 
 /// `<figure>` + `<figcaption>` pairing, which is what keeps a caption with its image.
@@ -855,23 +1093,28 @@ fn figure_node(ctx: &mut ExtractCtx<'_>, fig: NodeRef, out: &mut Vec<Node>) {
         ctx.safe(&t)
     });
 
-    let img = ctx.dom.find_tag(fig, "img");
-    if let Some(img) = img {
-        if let Some(n) = image_node(ctx, img, caption) {
+    if let Some(img) = visible_img(ctx, fig) {
+        let mut emitted = false;
+        if let Some(n) = image_node(ctx, img, caption.clone()) {
             out.push(n);
+            emitted = true;
         }
         // Anything else in the figure (a table, a code block) still belongs in the flow.
+        // The image itself is skipped by `consumed_images` however deeply it is wrapped —
+        // and it usually is wrapped, in a frame `div` that is a child of the figure.
         let others: Vec<NodeRef> = ctx.dom.children(fig).to_vec();
         for o in others {
             let on = ctx.dom.node(o);
-            if on.is_element("figcaption") || on.is_element("img") || on.is_element("picture") {
+            if on.is_element("figcaption") {
                 continue;
             }
             let mut pending = Vec::new();
             walk(ctx, o, out, &mut pending);
             flush_inline(ctx, &mut pending, out, None);
         }
-        return;
+        if emitted {
+            return;
+        }
     }
 
     // A figure without an image — often a code sample or a table with a caption.
@@ -879,7 +1122,13 @@ fn figure_node(ctx: &mut ExtractCtx<'_>, fig: NodeRef, out: &mut Vec<Node>) {
     if let Some(c) = caption {
         if !c.is_blank() {
             let n = ctx.node(NodeKind::Paragraph {
-                spans: vec![Span::styled(c, Style { italic: true, ..Style::plain() })],
+                spans: vec![Span::styled(
+                    c,
+                    Style {
+                        italic: true,
+                        ..Style::plain()
+                    },
+                )],
             });
             inner.push(n);
         }
@@ -887,7 +1136,25 @@ fn figure_node(ctx: &mut ExtractCtx<'_>, fig: NodeRef, out: &mut Vec<Node>) {
     out.extend(inner);
 }
 
+/// The first `<img>` inside `r` that boilerplate removal has not already thrown away.
+///
+/// `find_tag` alone returns the *first* image, which on a modern build pipeline is the
+/// blur-up placeholder rather than the picture.
+fn visible_img(ctx: &ExtractCtx<'_>, r: NodeRef) -> Option<NodeRef> {
+    ctx.dom
+        .descendants(r)
+        .find(|d| ctx.dom.node(*d).is_element("img") && !ctx.boilerplate.is_removed(*d))
+}
+
 fn image_node(ctx: &mut ExtractCtx<'_>, img: NodeRef, caption: Option<SafeText>) -> Option<Node> {
+    // A `<figure>` and a `<picture>` reach for their image by tag rather than by walking,
+    // so neither passes the boilerplate check that `walk` applies. Without this, a build
+    // pipeline's `aria-hidden` blur-up placeholder — an 8×8 bitmap carrying the *full*
+    // `width` and `height` of the picture it stands in for — is rendered as a
+    // full-size blank rectangle above the real image.
+    if ctx.boilerplate.is_removed(img) || !ctx.consumed_images.insert(img) {
+        return None;
+    }
     let node = ctx.dom.node(img);
     let alt_raw = node.attr("alt").unwrap_or_default().to_string();
     let src_attr = node
@@ -896,26 +1163,32 @@ fn image_node(ctx: &mut ExtractCtx<'_>, img: NodeRef, caption: Option<SafeText>)
         .or_else(|| node.attr("data-lazy-src"))
         .map(str::to_string);
     let srcset = node.attr("srcset").map(str::to_string);
-    let width = node.attr("width").and_then(|v| v.trim().parse::<u32>().ok());
-    let height = node.attr("height").and_then(|v| v.trim().parse::<u32>().ok());
+    let width = node
+        .attr("width")
+        .and_then(|v| v.trim().parse::<u32>().ok());
+    let height = node
+        .attr("height")
+        .and_then(|v| v.trim().parse::<u32>().ok());
 
     let chosen = src_attr.or_else(|| srcset.as_deref().and_then(first_srcset_url));
 
     let src = match chosen {
-        Some(s) if s.starts_with("data:") => match decode_data_url(&s) {
-            Some((bytes, mime)) => ResourceRef::Inline { bytes, mime },
-            None => {
+        Some(s) if s.starts_with("data:") => {
+            if let Some((bytes, mime)) = decode_data_url(&s) {
+                ResourceRef::Inline { bytes, mime }
+            } else {
                 let reason = ctx.safe("inline image could not be decoded");
                 ResourceRef::Unavailable { reason }
             }
-        },
-        Some(s) => match resolve(ctx.base, &s) {
-            Some(u) => ResourceRef::Remote(u),
-            None => {
+        }
+        Some(s) => {
+            if let Some(u) = resolve(ctx.base, &s) {
+                ResourceRef::Remote(u)
+            } else {
                 let reason = ctx.safe("image address could not be resolved");
                 ResourceRef::Unavailable { reason }
             }
-        },
+        }
         None => {
             // A decorative image with no source and no alt text is nothing at all.
             if alt_raw.trim().is_empty() {
@@ -931,7 +1204,12 @@ fn image_node(ctx: &mut ExtractCtx<'_>, img: NodeRef, caption: Option<SafeText>)
         (Some(w), Some(h)) if w > 0 && h > 0 => Some((w, h)),
         _ => None,
     };
-    Some(ctx.node(NodeKind::Image { src, alt, caption, dims }))
+    Some(ctx.node(NodeKind::Image {
+        src,
+        alt,
+        caption,
+        dims,
+    }))
 }
 
 /// The first candidate in a `srcset`, which is the smallest and cheapest to fetch.
@@ -948,7 +1226,11 @@ fn first_srcset_url(srcset: &str) -> Option<String> {
 fn decode_data_url(s: &str) -> Option<(Vec<u8>, String)> {
     let rest = s.strip_prefix("data:")?;
     let (meta, payload) = rest.split_once(',')?;
-    let mime = meta.split(';').next().unwrap_or("application/octet-stream").to_string();
+    let mime = meta
+        .split(';')
+        .next()
+        .unwrap_or("application/octet-stream")
+        .to_string();
     if meta.contains(";base64") {
         Some((base64_decode(payload)?, mime))
     } else {
@@ -1042,7 +1324,13 @@ fn media_node(ctx: &mut ExtractCtx<'_>, r: NodeRef, tag: &str) -> Option<Node> {
         .or_else(|| parse_duration(node.attr("duration").unwrap_or("")));
 
     let title = ctx.safe(&title_raw);
-    Some(ctx.node(NodeKind::Media { kind, src, poster, title, duration }))
+    Some(ctx.node(NodeKind::Media {
+        kind,
+        src,
+        poster,
+        title,
+        duration,
+    }))
 }
 
 /// `PT12M4S` or `12:04` into seconds.
@@ -1073,9 +1361,11 @@ fn parse_duration(s: &str) -> Option<u32> {
     let parts: Vec<&str> = s.split(':').collect();
     match parts.as_slice() {
         [m, sec] => Some(m.parse::<u32>().ok()? * 60 + sec.parse::<u32>().ok()?),
-        [h, m, sec] => {
-            Some(h.parse::<u32>().ok()? * 3600 + m.parse::<u32>().ok()? * 60 + sec.parse::<u32>().ok()?)
-        }
+        [h, m, sec] => Some(
+            h.parse::<u32>().ok()? * 3600
+                + m.parse::<u32>().ok()? * 60
+                + sec.parse::<u32>().ok()?,
+        ),
         _ => None,
     }
 }
@@ -1121,10 +1411,16 @@ fn conversation_node(ctx: &mut ExtractCtx<'_>, r: NodeRef) -> Option<Node> {
             continue;
         }
         let role_ok = node.attr("role").is_some_and(|x| {
-            matches!(x.to_ascii_lowercase().as_str(), "listitem" | "article" | "comment")
+            matches!(
+                x.to_ascii_lowercase().as_str(),
+                "listitem" | "article" | "comment"
+            )
         });
         let class_ok = node.attr_tokens("class").iter().any(|t| {
-            t.contains("message") || t.contains("comment") || t.contains("turn") || t.contains("chat")
+            t.contains("message")
+                || t.contains("comment")
+                || t.contains("turn")
+                || t.contains("chat")
         });
         if !(role_ok || class_ok || node.is_element("li") || node.is_element("article")) {
             return None;
@@ -1134,12 +1430,14 @@ fn conversation_node(ctx: &mut ExtractCtx<'_>, r: NodeRef) -> Option<Node> {
             let dn = ctx.dom.node(*d);
             dn.attr_tokens("class").iter().any(|t| {
                 t.contains("author") || t.contains("speaker") || t.contains("username") || t == "by"
-            }) || dn.attr("itemprop").is_some_and(|p| p.eq_ignore_ascii_case("author"))
-                || dn.attr("rel").is_some_and(|p| p.eq_ignore_ascii_case("author"))
+            }) || dn
+                .attr("itemprop")
+                .is_some_and(|p| p.eq_ignore_ascii_case("author"))
+                || dn
+                    .attr("rel")
+                    .is_some_and(|p| p.eq_ignore_ascii_case("author"))
         });
-        if speaker.is_none() {
-            return None;
-        }
+        speaker?;
         turns_src.push((*c, speaker));
     }
 
@@ -1163,7 +1461,11 @@ fn conversation_node(ctx: &mut ExtractCtx<'_>, r: NodeRef) -> Option<Node> {
         });
         // Exclude the speaker element from the body so the name is not repeated.
         let children = flatten_excluding(ctx, block, speaker);
-        turns.push(Turn { speaker: speaker_text, timestamp, children });
+        turns.push(Turn {
+            speaker: speaker_text,
+            timestamp,
+            children,
+        });
     }
     Some(ctx.node(NodeKind::Conversation { turns }))
 }
@@ -1182,6 +1484,9 @@ fn flatten_excluding(ctx: &mut ExtractCtx<'_>, root: NodeRef, skip: Option<NodeR
     out
 }
 
+/// The in-progress section hierarchy: `(level, heading, accumulated children)`.
+type SectionStack = Vec<(u8, Option<Box<Node>>, Vec<Node>)>;
+
 /// Fold a flat block list into a `Section` hierarchy using heading levels.
 ///
 /// Markup almost never nests content under its heading, so the document outline has to be
@@ -1189,12 +1494,14 @@ fn flatten_excluding(ctx: &mut ExtractCtx<'_>, root: NodeRef, skip: Option<NodeR
 #[must_use]
 pub fn nest_sections(ctx: &mut ExtractCtx<'_>, blocks: Vec<Node>) -> Vec<Node> {
     // A page with no headings needs no nesting.
-    if !blocks.iter().any(|b| matches!(b.kind, NodeKind::Heading { .. })) {
+    if !blocks
+        .iter()
+        .any(|b| matches!(b.kind, NodeKind::Heading { .. }))
+    {
         return blocks;
     }
 
-    // (level, heading, accumulated children)
-    let mut stack: Vec<(u8, Option<Box<Node>>, Vec<Node>)> = vec![(0, None, Vec::new())];
+    let mut stack: SectionStack = vec![(0, None, Vec::new())];
 
     for block in blocks {
         if let NodeKind::Heading { level, .. } = &block.kind {
@@ -1211,12 +1518,21 @@ pub fn nest_sections(ctx: &mut ExtractCtx<'_>, blocks: Vec<Node>) -> Vec<Node> {
     while stack.len() > 1 {
         close_section(ctx, &mut stack);
     }
-    stack.pop().map(|(_, _, children)| children).unwrap_or_default()
+    stack
+        .pop()
+        .map(|(_, _, children)| children)
+        .unwrap_or_default()
 }
 
-fn close_section(ctx: &mut ExtractCtx<'_>, stack: &mut Vec<(u8, Option<Box<Node>>, Vec<Node>)>) {
-    let Some((level, heading, children)) = stack.pop() else { return };
-    let node = ctx.node(NodeKind::Section { level, heading, children });
+fn close_section(ctx: &mut ExtractCtx<'_>, stack: &mut SectionStack) {
+    let Some((level, heading, children)) = stack.pop() else {
+        return;
+    };
+    let node = ctx.node(NodeKind::Section {
+        level,
+        heading,
+        children,
+    });
     if let Some(parent) = stack.last_mut() {
         parent.2.push(node);
     }

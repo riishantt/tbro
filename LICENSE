@@ -1,0 +1,12 @@
+SemBrowse is dual-licensed under either of
+
+  * MIT License (see LICENSE-MIT)
+  * Apache License, Version 2.0 (see LICENSE-APACHE)
+
+at your option.
+
+The content-filter rules in `crates/sem-net/src/filter.rs` are original to this project and
+covered by the same terms. EasyList and EasyPrivacy are deliberately NOT bundled: they are
+dual GPLv3 / CC-BY-SA, and embedding them in the binary would carry licence obligations
+into it. They are downloaded at the user's request instead, and remain under their own
+licences wherever they are stored.

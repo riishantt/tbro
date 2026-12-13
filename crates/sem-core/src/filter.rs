@@ -28,6 +28,11 @@ pub enum RemovalReason {
     LowDensity,
     /// A menu, language switcher, or link list masquerading as content (§8).
     NavigationNoise,
+    /// The user pointed at it with the zapper and asked for it to be gone (§8).
+    ///
+    /// Distinct from the automatic reasons because it is never a false positive: the
+    /// user chose it, and it stays chosen until they reset the rule.
+    UserHidden,
 }
 
 impl RemovalReason {
@@ -44,6 +49,7 @@ impl RemovalReason {
             Self::ConsentBanner => "cookie banner",
             Self::LowDensity => "low text density",
             Self::NavigationNoise => "navigation menu",
+            Self::UserHidden => "hidden by you",
         }
     }
 }
@@ -85,15 +91,26 @@ impl FilterReport {
     ) {
         let preview = SafeText::sanitize(preview).collapse_whitespace();
         let preview = if preview.char_len() > 80 {
-            SafeText::sanitize(format!("{}…", preview.as_str().chars().take(79).collect::<String>()))
+            SafeText::sanitize(format!(
+                "{}…",
+                preview.as_str().chars().take(79).collect::<String>()
+            ))
         } else {
             preview
         };
-        self.removals.push(Removal { reason, path: path.into(), preview, chars });
+        self.removals.push(Removal {
+            reason,
+            path: path.into(),
+            preview,
+            chars,
+        });
     }
 
     pub fn block(&mut self, url: impl Into<String>, rule: Option<String>) {
-        self.blocked_requests.push(BlockedRequest { url: url.into(), rule });
+        self.blocked_requests.push(BlockedRequest {
+            url: url.into(),
+            rule,
+        });
     }
 
     #[must_use]
@@ -117,7 +134,7 @@ impl FilterReport {
                 counts.push((r.reason, 1));
             }
         }
-        counts.sort_by(|a, b| b.1.cmp(&a.1));
+        counts.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         counts
     }
 
@@ -129,6 +146,16 @@ impl FilterReport {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]
@@ -136,7 +163,12 @@ mod tests {
         let mut r = FilterReport::default();
         r.record(RemovalReason::Advertisement, "div.ad", "Buy now", 7);
         r.record(RemovalReason::Advertisement, "div.ad2", "Sponsored", 9);
-        r.record(RemovalReason::ConsentBanner, "div.cookie", "We value your privacy", 21);
+        r.record(
+            RemovalReason::ConsentBanner,
+            "div.cookie",
+            "We value your privacy",
+            21,
+        );
         assert_eq!(r.total_removals(), 3);
         assert_eq!(r.total_chars_removed(), 37);
         assert_eq!(r.by_reason()[0], (RemovalReason::Advertisement, 2));
@@ -145,7 +177,12 @@ mod tests {
     #[test]
     fn preview_is_sanitized_and_truncated() {
         let mut r = FilterReport::default();
-        r.record(RemovalReason::Decorative, "p", format!("\u{1b}[31m{}", "x".repeat(200)), 200);
+        r.record(
+            RemovalReason::Decorative,
+            "p",
+            format!("\u{1b}[31m{}", "x".repeat(200)),
+            200,
+        );
         let p = r.removals[0].preview.as_str();
         assert!(!p.contains('\u{1b}'));
         assert!(p.chars().count() <= 80);

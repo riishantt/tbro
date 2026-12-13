@@ -15,6 +15,8 @@ use ratatui::Frame;
 use sem_core::{Document, FieldKind, Form, LinkRef};
 use sem_engine::{Engine, Focus};
 use sem_text::truncate_to_width;
+// `write!` into a `String` never fails; the results are discarded deliberately.
+use std::fmt::Write as _;
 
 /// Draw the title bar: title · host · pattern badge · tab indicators.
 pub fn title_bar(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Palette) {
@@ -60,12 +62,18 @@ pub fn title_bar(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Palet
 
     // Tab indicators, right-aligned.
     let tabs = tab_indicator(engine);
-    let used: usize = spans.iter().map(|s| sem_text::display_width(&s.content)).sum();
+    let used: usize = spans
+        .iter()
+        .map(|s| sem_text::display_width(&s.content))
+        .sum();
     let pad = (area.width as usize).saturating_sub(used + sem_text::display_width(&tabs));
     spans.push(Span::styled(" ".repeat(pad), palette.bar_style()));
     spans.push(Span::styled(tabs, palette.bar_style()));
 
-    f.render_widget(Paragraph::new(Line::from(spans)).style(palette.bar_style()), area);
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(palette.bar_style()),
+        area,
+    );
 }
 
 /// `▌1 2 ●3 4▐` — compact enough to fit, explicit about which tab is active.
@@ -98,7 +106,7 @@ pub fn content_pane(
     scroll: usize,
 ) {
     let focused = engine.focus == Focus::Content;
-    let block = pane_block("CONTENT", focused, palette, engine.tabs.len() > 0);
+    let block = pane_block("CONTENT", focused, palette, !engine.tabs.is_empty());
     let inner = block.inner(area);
     f.render_widget(block, area);
 
@@ -137,15 +145,28 @@ pub fn content_pane(
     let highlight = engine.tab().find_query.as_ref().map(|q| Highlight {
         query: q.clone(),
         current: engine.tab().find_index,
-        focused_link: if engine.focus == Focus::Links { engine.focused_link_id() } else { None },
+        focused_link: if engine.focus == Focus::Links {
+            engine.focused_link_id()
+        } else {
+            None
+        },
+        ..Highlight::default()
     });
     let highlight = highlight.or_else(|| {
         engine.focused_link_id().map(|id| Highlight {
-            query: String::new(),
-            current: 0,
             focused_link: Some(id),
+            ..Highlight::default()
         })
     });
+    // The picker draws over everything else: while it is open it is the only thing the
+    // user is looking at.
+    let highlight = if engine.zap.is_some() {
+        let mut h = highlight.unwrap_or_default();
+        h.zap_nodes = engine.zap_affected().into_iter().collect();
+        Some(h)
+    } else {
+        highlight
+    };
 
     // Virtualized: only the visible rows are converted (§10.4).
     let lines = cache.window(scroll, inner.height as usize, palette, highlight.as_ref());
@@ -153,7 +174,13 @@ pub fn content_pane(
 }
 
 /// Draw the inputs panel (§13.2).
-pub fn inputs_pane(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Palette) {
+pub fn inputs_pane(
+    f: &mut Frame<'_>,
+    area: Rect,
+    engine: &Engine,
+    palette: &Palette,
+    marquee: usize,
+) {
     let focused = engine.focus == Focus::Inputs;
     let block = pane_block("INPUTS", focused, palette, true);
     let inner = block.inner(area);
@@ -165,16 +192,23 @@ pub fn inputs_pane(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Pal
     let Some(doc) = engine.document() else {
         return;
     };
-    // A form promoted into the content pane does not also appear here (§13.3).
-    let forms: Vec<&Form> = doc
+    // A form promoted into the content pane does not also appear here (§13.3). The
+    // document index travels with it: `selected_form` indexes `doc.forms`, and comparing
+    // it against a position in the filtered list highlights the wrong group on any page
+    // that has a promoted form and others besides.
+    let forms: Vec<(usize, &Form)> = doc
         .forms
         .iter()
-        .filter(|form| form.placement != sem_core::InputPlacement::PrimaryContent)
+        .enumerate()
+        .filter(|(_, form)| form.placement != sem_core::InputPlacement::PrimaryContent)
         .collect();
 
     if forms.is_empty() {
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled("No inputs on this page.", palette.dim_style()))),
+            Paragraph::new(Line::from(Span::styled(
+                "No inputs on this page.",
+                palette.dim_style(),
+            ))),
             inner,
         );
         return;
@@ -183,16 +217,28 @@ pub fn inputs_pane(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Pal
     let width = inner.width as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
 
-    for (fi, form) in forms.iter().enumerate() {
+    for (fi, form) in forms.iter().copied() {
         let selected_group = fi == engine.selected_form;
-        lines.push(form_header(form, selected_group, focused, engine, palette, width));
+        // The header is selected in its own right, so it can be arrowed onto and expanded.
+        let header_selected = selected_group && engine.selected_field.is_none();
+        lines.push(form_header(
+            form,
+            header_selected,
+            focused,
+            engine,
+            palette,
+            width,
+            marquee,
+        ));
 
         if !form.expanded {
             continue;
         }
         for (xi, field) in form.visible_fields().enumerate() {
-            let selected = selected_group && focused && xi == engine.selected_field;
-            lines.extend(field_lines(field, selected, palette, width, engine));
+            let selected = selected_group && focused && Some(xi) == engine.selected_field;
+            lines.extend(field_lines(
+                field, selected, palette, width, engine, marquee,
+            ));
         }
         // Submit buttons.
         for button in &form.submits {
@@ -223,6 +269,7 @@ fn form_header(
     engine: &Engine,
     palette: &Palette,
     width: usize,
+    marquee: usize,
 ) -> Line<'static> {
     let marker = if form.expanded { "▼" } else { "▶" };
     let label = form.display_label();
@@ -232,12 +279,20 @@ fn form_header(
         String::new()
     };
 
-    let mut style = Style::default().fg(palette.input).add_modifier(Modifier::BOLD);
+    let mut style = Style::default()
+        .fg(palette.input)
+        .add_modifier(Modifier::BOLD);
     if selected && pane_focused {
         style = style.patch(palette.selection_style());
     }
 
+    let room = width.saturating_sub(badge.len() + 1);
     let head = format!("{marker} {label}");
+    let head = if selected && pane_focused && sem_text::display_width(&head) > room {
+        sem_text::scroll_window(&head, room, marquee)
+    } else {
+        head
+    };
     let pad = width.saturating_sub(sem_text::display_width(&head) + badge.len() + 1);
     Line::from(vec![
         Span::styled(head, style),
@@ -253,13 +308,17 @@ fn field_lines(
     palette: &Palette,
     width: usize,
     engine: &Engine,
+    marquee: usize,
 ) -> Vec<Line<'static>> {
     let label = field.display_label();
     let label_width = 12.min(width / 3).max(6);
-    let label_text = sem_text::pad_to_width(
-        &truncate_to_width(&label, label_width, "…"),
-        label_width,
-    );
+    // Field labels are the narrowest thing on screen and the most often cut off, so the
+    // selected one scrolls to reveal the rest.
+    let label_text = if selected && sem_text::display_width(&label) > label_width {
+        sem_text::scroll_window(&label, label_width, marquee)
+    } else {
+        sem_text::pad_to_width(&truncate_to_width(&label, label_width, "…"), label_width)
+    };
 
     // The value is masked for password fields by `display_value` itself, so no call site
     // can forget (§13.4).
@@ -275,7 +334,11 @@ fn field_lines(
         truncate_to_width(&value, value_width, "…")
     };
 
-    let value_style = if value.is_empty() { palette.dim_style() } else { palette.body() };
+    let value_style = if value.is_empty() {
+        palette.dim_style()
+    } else {
+        palette.body()
+    };
     let mut label_style = palette.input_style();
     if selected {
         label_style = label_style.patch(palette.selection_style());
@@ -298,7 +361,10 @@ fn field_lines(
     }
     // A low-confidence label is flagged so the user knows we guessed (§6.1).
     if engine.settings.show_confidence && field.label.is_low_confidence() {
-        spans.push(Span::styled(format!("  {}", field.label.badge()), palette.dim_style()));
+        spans.push(Span::styled(
+            format!("  {}", field.label.badge()),
+            palette.dim_style(),
+        ));
     }
 
     let mut lines = vec![Line::from(spans)];
@@ -317,13 +383,23 @@ fn field_lines(
 }
 
 /// Draw the links / actions panel, or the outline for a `Document` (§7.2, §16).
-pub fn links_pane(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Palette) {
+pub fn links_pane(
+    f: &mut Frame<'_>,
+    area: Rect,
+    engine: &Engine,
+    palette: &Palette,
+    marquee: usize,
+) {
     let doc = engine.document();
     let use_outline = doc.is_some_and(|d| d.policy().sidebar == sem_core::SidebarFocus::Outline)
         && doc.is_some_and(|d| !d.outline.is_empty());
 
     let focused = engine.focus == Focus::Links;
-    let title = if use_outline { "OUTLINE" } else { "LINKS / ACTIONS" };
+    let title = if use_outline {
+        "OUTLINE"
+    } else {
+        "LINKS / ACTIONS"
+    };
     let block = pane_block(title, focused, palette, true);
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -360,7 +436,10 @@ pub fn links_pane(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Pale
     let links = engine.visible_links();
     if links.is_empty() {
         f.render_widget(
-            Paragraph::new(Line::from(Span::styled("No links on this page.", palette.dim_style()))),
+            Paragraph::new(Line::from(Span::styled(
+                "No links on this page.",
+                palette.dim_style(),
+            ))),
             inner,
         );
         return;
@@ -375,21 +454,30 @@ pub fn links_pane(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Pale
         0
     };
 
-    let mut lines: Vec<Line<'static>> = Vec::new();
-    for (i, link) in links.iter().enumerate().skip(start).take(visible_rows) {
-        lines.push(link_line(i, link, i == engine.selected_link && focused, palette, width, engine));
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    for (index, link) in links.iter().enumerate().skip(start).take(visible_rows) {
+        let is_selected = index == engine.selected_link && focused;
+        rows.push(link_line(
+            index,
+            link,
+            is_selected,
+            palette,
+            width,
+            engine,
+            marquee,
+        ));
     }
 
     // §16: a visible count of what is hidden.
     let hidden = doc.links.hidden_count();
     if hidden > 0 && !engine.tab().links_reveal_all {
-        lines.push(Line::from(Span::styled(
+        rows.push(Line::from(Span::styled(
             format!("… {hidden} more (press L)"),
             palette.dim_style(),
         )));
     }
 
-    f.render_widget(Paragraph::new(lines), inner);
+    f.render_widget(Paragraph::new(rows), inner);
 }
 
 fn link_line(
@@ -399,6 +487,7 @@ fn link_line(
     palette: &Palette,
     width: usize,
     engine: &Engine,
+    marquee: usize,
 ) -> Line<'static> {
     let number = format!("{:>3} ", index + 1);
     let mut text_width = width.saturating_sub(number.len());
@@ -414,9 +503,18 @@ fn link_line(
     if link.role == sem_core::LinkRole::Action {
         suffix.push_str(" ▸");
     }
-    text_width = text_width.saturating_sub(sem_text::display_width(&suffix)).max(4);
+    text_width = text_width
+        .saturating_sub(sem_text::display_width(&suffix))
+        .max(4);
 
-    let label = truncate_to_width(&link.display_text(), text_width, "…");
+    // The selected row scrolls rather than being cut off, so a long title can actually
+    // be read. Only the selected one: a panel where every row moves is unreadable.
+    let text = link.display_text();
+    let label = if selected && sem_text::display_width(&text) > text_width {
+        sem_text::scroll_window(&text, text_width, marquee)
+    } else {
+        truncate_to_width(&text, text_width, "…")
+    };
     let style = if selected {
         palette.selection_style()
     } else if link.homograph_warning {
@@ -447,6 +545,31 @@ pub fn status_bar(
         return;
     }
 
+    // While the picker is open the bar belongs to it. It shows the rule that pressing
+    // Enter would write, which is the one thing the user cannot see anywhere else — the
+    // highlight says *what* would go, and this says what would be remembered.
+    if engine.zap.is_some() {
+        let text = match engine.zap_preview() {
+            Some((rule, _)) => {
+                format!("ZAP  {rule}   j/k pick · h widen · l narrow · Enter hide · Esc cancel")
+            }
+            None => "ZAP  (no selector here — press h to widen)   Esc cancels".to_string(),
+        };
+        let style = engine.zap_preview().map_or_else(
+            || palette.bar_style().patch(palette.warning_style()),
+            |_| palette.bar_style().patch(palette.selection_style()),
+        );
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_width(&text, area.width as usize, "…"),
+                style,
+            )))
+            .style(palette.bar_style()),
+            area,
+        );
+        return;
+    }
+
     // A prompt or a message takes the whole bar.
     if let Some(msg) = &engine.message {
         let style = if msg.starts_with("Error") || msg.starts_with('!') {
@@ -455,7 +578,10 @@ pub fn status_bar(
             palette.bar_style()
         };
         let text = truncate_to_width(msg.lines().next().unwrap_or(msg), area.width as usize, "…");
-        f.render_widget(Paragraph::new(Line::from(Span::styled(text, style))).style(palette.bar_style()), area);
+        f.render_widget(
+            Paragraph::new(Line::from(Span::styled(text, style))).style(palette.bar_style()),
+            area,
+        );
         return;
     }
 
@@ -493,14 +619,23 @@ pub fn status_bar(
 
     // The pending-key indicator (§19) sits at the right, where it does not move.
     if !pending_keys.is_empty() {
-        let used: usize = spans.iter().map(|s| sem_text::display_width(&s.content)).sum();
+        let used: usize = spans
+            .iter()
+            .map(|s| sem_text::display_width(&s.content))
+            .sum();
         let label = format!("pending: {pending_keys}");
         let pad = (area.width as usize).saturating_sub(used + label.len() + 1);
         spans.push(Span::styled(" ".repeat(pad), palette.bar_style()));
-        spans.push(Span::styled(label, palette.bar_style().add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled(
+            label,
+            palette.bar_style().add_modifier(Modifier::BOLD),
+        ));
     }
 
-    f.render_widget(Paragraph::new(Line::from(spans)).style(palette.bar_style()), area);
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(palette.bar_style()),
+        area,
+    );
 }
 
 /// Draw the prompt line over the status bar.
@@ -513,7 +648,10 @@ pub fn prompt_bar(f: &mut Frame<'_>, area: Rect, prompt: &str, input: &str, pale
     let cursor = sem_text::TextCursor::new(input.to_string());
     let (shown, _col) = cursor.visible_window(available.saturating_sub(1));
     let line = Line::from(vec![
-        Span::styled(prompt.to_string(), palette.bar_style().add_modifier(Modifier::BOLD)),
+        Span::styled(
+            prompt.to_string(),
+            palette.bar_style().add_modifier(Modifier::BOLD),
+        ),
         Span::styled(shown, palette.bar_style()),
         Span::styled("▏", palette.bar_style().add_modifier(Modifier::RAPID_BLINK)),
     ]);
@@ -522,8 +660,8 @@ pub fn prompt_bar(f: &mut Frame<'_>, area: Rect, prompt: &str, input: &str, pale
 
 /// Draw a modal overlay: help for a status flag, or a long message.
 pub fn overlay(f: &mut Frame<'_>, area: Rect, title: &str, body: &str, palette: &Palette) {
-    let w = (area.width as f32 * 0.7) as u16;
-    let h = (area.height as f32 * 0.6) as u16;
+    let w = (f32::from(area.width) * 0.7) as u16;
+    let h = (f32::from(area.height) * 0.6) as u16;
     let rect = Rect {
         x: area.x + (area.width.saturating_sub(w)) / 2,
         y: area.y + (area.height.saturating_sub(h)) / 2,
@@ -545,17 +683,188 @@ pub fn overlay(f: &mut Frame<'_>, area: Rect, title: &str, body: &str, palette: 
     f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
+/// The frame for a full-screen image, and the rectangle its pixels go in.
+///
+/// The picture itself is drawn by the graphics layer *after* the frame is flushed, the
+/// same as an inline one — this paints the chrome around it and clears the ground beneath,
+/// so nothing of the page shows through the margins.
+///
+/// Returns the inner rectangle, so the caller can place the image in it.
+pub fn image_viewer(
+    f: &mut Frame<'_>,
+    area: Rect,
+    caption: &str,
+    status: &str,
+    palette: &Palette,
+) -> Rect {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(palette.border_focused_style())
+        .title(" IMAGE ")
+        .style(palette.body());
+    let inner = block.inner(area);
+    f.render_widget(ratatui::widgets::Clear, area);
+    f.render_widget(block, area);
+
+    // One line of caption at the bottom, so the picture keeps the rest. Alt text is often
+    // the only description of a diagram, and hiding it to gain a row would be a poor
+    // trade on the one screen devoted to looking at the thing.
+    if inner.height < 3 {
+        return inner;
+    }
+    let bar = Rect {
+        x: inner.x,
+        y: inner.y + inner.height - 1,
+        width: inner.width,
+        height: 1,
+    };
+    let mut spans = vec![Span::styled(status.to_string(), palette.dim_style())];
+    if !caption.is_empty() {
+        spans.push(Span::styled("  ·  ", palette.dim_style()));
+        spans.push(Span::styled(
+            truncate_to_width(caption, usize::from(inner.width).saturating_sub(30), "…"),
+            palette.body(),
+        ));
+    }
+    f.render_widget(Paragraph::new(Line::from(spans)), bar);
+
+    Rect {
+        height: inner.height - 1,
+        ..inner
+    }
+}
+
+/// Draw a vertical scrollbar down the right border of a pane.
+///
+/// On the border rather than inside it, so it costs no reading width. Drawn only when
+/// there is something to scroll — a full-height thumb on a page that fits is decoration
+/// that says nothing.
+pub fn scrollbar(
+    f: &mut Frame<'_>,
+    area: Rect,
+    palette: &Palette,
+    position: usize,
+    visible: usize,
+    total: usize,
+) {
+    if total <= visible || area.height < 3 || area.width < 1 {
+        return;
+    }
+    let track = area.height.saturating_sub(2) as usize;
+    if track == 0 {
+        return;
+    }
+
+    // Thumb length in proportion to how much of the document is on screen, with a floor of
+    // one cell so it never vanishes on a very long page.
+    let thumb = ((visible * track) / total).max(1).min(track);
+    let scrollable = total.saturating_sub(visible);
+    let travel = track.saturating_sub(thumb);
+    // Rounded rather than truncated, so the thumb reaches the bottom of the track at the
+    // bottom of the document instead of stopping one cell short.
+    let offset = (position.min(scrollable) * travel + scrollable / 2)
+        .checked_div(scrollable)
+        .unwrap_or(0);
+
+    let x = area.x + area.width.saturating_sub(1);
+    for i in 0..track {
+        let y = area.y + 1 + i as u16;
+        let on = i >= offset && i < offset + thumb;
+        let (glyph, style) = if on {
+            ("█", palette.border_focused_style())
+        } else {
+            ("│", palette.dim_style())
+        };
+        f.buffer_mut()[(x, y)].set_symbol(glyph).set_style(style);
+    }
+}
+
+/// One row of an open dropdown.
+pub struct PickerRow<'a> {
+    pub label: &'a str,
+    /// Highlighted by the cursor.
+    pub current: bool,
+    /// Part of the field's current selection.
+    pub chosen: bool,
+}
+
+/// An open `<select>`, drawn as a scrolling list (§13.2).
+///
+/// Scrolled to keep the cursor visible, because a country list is longer than any overlay
+/// and a picker whose cursor runs off the bottom is worse than cycling in place.
+pub fn picker_overlay(
+    f: &mut Frame<'_>,
+    area: Rect,
+    title: &str,
+    hint: &str,
+    rows: &[PickerRow<'_>],
+    cursor: usize,
+    palette: &Palette,
+) {
+    let w = ((f32::from(area.width) * 0.6) as u16).clamp(24, area.width);
+    let h = ((f32::from(area.height) * 0.7) as u16).clamp(5, area.height);
+    let rect = Rect {
+        x: area.x + (area.width.saturating_sub(w)) / 2,
+        y: area.y + (area.height.saturating_sub(h)) / 2,
+        width: w,
+        height: h,
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(palette.border_focused_style())
+        .title(format!(" {title} "))
+        .style(palette.body());
+    let inner = block.inner(rect);
+    f.render_widget(ratatui::widgets::Clear, rect);
+    f.render_widget(block, rect);
+    if inner.height == 0 || inner.width == 0 {
+        return;
+    }
+
+    let mut lines: Vec<Line<'static>> = vec![Line::from(Span::styled(
+        hint.to_string(),
+        palette.dim_style(),
+    ))];
+
+    let list_height = (inner.height as usize).saturating_sub(1);
+    let start = cursor.saturating_sub(list_height.saturating_sub(1) / 2);
+    let start = start.min(rows.len().saturating_sub(list_height));
+
+    if rows.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "No option matches.".to_string(),
+            palette.dim_style(),
+        )));
+    }
+    for (i, row) in rows.iter().enumerate().skip(start).take(list_height) {
+        let mark = if row.chosen { "●" } else { "○" };
+        let text = format!(" {mark} {}", row.label);
+        let style = if i == cursor {
+            palette.body().patch(palette.selection_style())
+        } else {
+            palette.body()
+        };
+        lines.push(Line::from(Span::styled(
+            sem_text::pad_to_width(
+                &truncate_to_width(&text, inner.width as usize, "…"),
+                inner.width as usize,
+            ),
+            style,
+        )));
+    }
+
+    f.render_widget(Paragraph::new(lines), inner);
+}
+
 /// Link hints (`f`), drawn as an overlay list.
 pub fn hint_overlay(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Palette) {
     let links = engine.visible_links();
     let mut body = String::from("Type a number and press Enter, or Esc to cancel.\n\n");
     for (i, l) in links.iter().enumerate().take(60) {
-        if !engine.hint_buffer.is_empty()
-            && !(i + 1).to_string().starts_with(&engine.hint_buffer)
-        {
+        if !engine.hint_buffer.is_empty() && !(i + 1).to_string().starts_with(&engine.hint_buffer) {
             continue;
         }
-        body.push_str(&format!("{:>3}  {}\n", i + 1, l.display_text()));
+        let _ = writeln!(body, "{:>3}  {}", i + 1, l.display_text());
     }
     let title = if engine.hint_buffer.is_empty() {
         "Link hints".to_string()
@@ -566,7 +875,11 @@ pub fn hint_overlay(f: &mut Frame<'_>, area: Rect, engine: &Engine, palette: &Pa
 }
 
 fn pane_block(title: &str, focused: bool, palette: &Palette, show_title: bool) -> Block<'static> {
-    let style = if focused { palette.border_focused_style() } else { palette.border_style() };
+    let style = if focused {
+        palette.border_focused_style()
+    } else {
+        palette.border_style()
+    };
     let mut block = Block::default().borders(Borders::ALL).border_style(style);
     if show_title {
         let marker = if focused { "▌" } else { " " };
@@ -577,6 +890,16 @@ fn pane_block(title: &str, focused: bool, palette: &Palette, show_title: bool) -
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
@@ -586,7 +909,8 @@ mod tests {
     fn engine_with(html: &str) -> Engine {
         let mut e = Engine::new(Settings::default(), Keymap::default_validated());
         let u = url::Url::parse("https://example.test/page").unwrap();
-        let parsed = sem_engine::parse_response(html.as_bytes(), Some(&u), Some("text/html"), &e.settings);
+        let parsed =
+            sem_engine::parse_response(html.as_bytes(), Some(&u), Some("text/html"), &e.settings);
         let tab_id = e.tab().id;
         let req = sem_engine::LoadRequest {
             tab: tab_id,
@@ -597,7 +921,9 @@ mod tests {
             restore_anchor: None,
             fragment: None,
         };
-        e.tab_mut().history.push(sem_engine::HistoryEntry::new(u, "t".into()));
+        e.tab_mut()
+            .history
+            .push(sem_engine::HistoryEntry::new(u, "t".into()));
         e.complete_load(tab_id, parsed, &req);
         e
     }
@@ -634,7 +960,10 @@ mod tests {
         let out = draw(100, 1, |f, a| title_bar(f, a, &e, &palette));
         assert!(out.contains("Rust Ownership"), "got {out:?}");
         assert!(out.contains("example.test"), "got {out:?}");
-        assert!(out.contains('['), "the pattern badge must be visible: {out:?}");
+        assert!(
+            out.contains('['),
+            "the pattern badge must be visible: {out:?}"
+        );
     }
 
     #[test]
@@ -647,8 +976,10 @@ mod tests {
             direction: sem_core::Direction::Ltr,
             bidi: false,
             show_all: false,
+            image_width: 80,
             max_image_rows: 20,
             images: false,
+            cell_px: crate::render::DEFAULT_CELL_PX,
         };
         cache.layout(e.document().unwrap(), &opts);
         let out = draw(70, 12, |f, a| content_pane(f, a, &e, &cache, &palette, 0));
@@ -690,7 +1021,7 @@ mod tests {
                </body>"#,
         );
         let palette = Palette::dark();
-        let out = draw(40, 20, |f, a| inputs_pane(f, a, &e, &palette));
+        let out = draw(40, 20, |f, a| inputs_pane(f, a, &e, &palette, 0));
         assert!(out.contains("▼ Login"), "Login must be expanded: {out:?}");
         assert!(out.contains("Email"), "an expanded group shows its fields");
         assert!(out.contains('▶'), "other groups must be collapsed: {out:?}");
@@ -711,8 +1042,11 @@ mod tests {
         let field = e.document().unwrap().forms[0].fields[0].id;
         e.set_field_value(field, "hunter2");
         let palette = Palette::dark();
-        let out = draw(40, 12, |f, a| inputs_pane(f, a, &e, &palette));
-        assert!(!out.contains("hunter2"), "a password must never be drawn: {out:?}");
+        let out = draw(40, 12, |f, a| inputs_pane(f, a, &e, &palette, 0));
+        assert!(
+            !out.contains("hunter2"),
+            "a password must never be drawn: {out:?}"
+        );
         assert!(out.contains('•'), "it should be masked, not blank: {out:?}");
     }
 
@@ -720,7 +1054,7 @@ mod tests {
     fn a_page_with_no_forms_says_so() {
         let e = engine_with("<main><p>Just prose.</p></main>");
         let palette = Palette::dark();
-        let out = draw(40, 10, |f, a| inputs_pane(f, a, &e, &palette));
+        let out = draw(40, 10, |f, a| inputs_pane(f, a, &e, &palette, 0));
         assert!(out.contains("No inputs"), "got {out:?}");
     }
 
@@ -731,9 +1065,12 @@ mod tests {
                <nav><a href="/n1">Nav one</a><a href="/n2">Nav two</a></nav></body>"#,
         );
         let palette = Palette::dark();
-        let out = draw(40, 12, |f, a| links_pane(f, a, &e, &palette));
+        let out = draw(40, 12, |f, a| links_pane(f, a, &e, &palette, 0));
         assert!(out.contains("First article"), "got {out:?}");
-        assert!(out.contains("more (press L)"), "hidden links must be counted: {out:?}");
+        assert!(
+            out.contains("more (press L)"),
+            "hidden links must be counted: {out:?}"
+        );
     }
 
     #[test]
@@ -744,7 +1081,7 @@ mod tests {
             d.pattern = sem_core::PagePattern::Document;
         }
         let palette = Palette::dark();
-        let out = draw(40, 12, |f, a| links_pane(f, a, &e, &palette));
+        let out = draw(40, 12, |f, a| links_pane(f, a, &e, &palette, 0));
         assert!(out.contains("OUTLINE"), "got {out:?}");
         assert!(out.contains("One"));
         assert!(out.contains("Two"));
@@ -757,7 +1094,9 @@ mod tests {
                <noscript>Enable JavaScript</noscript></body>"#,
         );
         let palette = Palette::dark();
-        let out = draw(100, 1, |f, a| status_bar(f, a, &e, &palette, 0, 20, 100, ""));
+        let out = draw(100, 1, |f, a| {
+            status_bar(f, a, &e, &palette, 0, 20, 100, "");
+        });
         assert!(out.contains("JavaScript"), "got {out:?}");
         assert!(out.contains('%'), "scroll progress must be shown: {out:?}");
     }
@@ -767,14 +1106,18 @@ mod tests {
         // §19: a pending-key indicator in the status line.
         let e = engine_with("<main><p>x</p></main>");
         let palette = Palette::dark();
-        let out = draw(100, 1, |f, a| status_bar(f, a, &e, &palette, 0, 20, 100, "g"));
+        let out = draw(100, 1, |f, a| {
+            status_bar(f, a, &e, &palette, 0, 20, 100, "g");
+        });
         assert!(out.contains("pending: g"), "got {out:?}");
     }
 
     #[test]
     fn the_prompt_bar_shows_the_prompt_and_input() {
         let palette = Palette::dark();
-        let out = draw(60, 1, |f, a| prompt_bar(f, a, "open: ", "https://example.test/", &palette));
+        let out = draw(60, 1, |f, a| {
+            prompt_bar(f, a, "open: ", "https://example.test/", &palette);
+        });
         assert!(out.contains("open: "), "got {out:?}");
         assert!(out.contains("example.test"), "got {out:?}");
     }
@@ -796,20 +1139,32 @@ mod tests {
         e.tabs[2].suspended = true;
         let ind = tab_indicator(&e);
         assert!(ind.contains("●1"), "the active tab must be marked: {ind:?}");
-        assert!(ind.contains("○3"), "a suspended tab must be marked: {ind:?}");
+        assert!(
+            ind.contains("○3"),
+            "a suspended tab must be marked: {ind:?}"
+        );
     }
 
     #[test]
     fn the_overlay_draws_a_titled_box() {
         let palette = Palette::dark();
-        let out = draw(60, 20, |f, a| overlay(f, a, "JavaScript required", "The full explanation.", &palette));
+        let out = draw(60, 20, |f, a| {
+            overlay(
+                f,
+                a,
+                "JavaScript required",
+                "The full explanation.",
+                &palette,
+            );
+        });
         assert!(out.contains("JavaScript required"), "got {out:?}");
         assert!(out.contains("full explanation"));
     }
 
     #[test]
     fn hint_mode_lists_numbered_links() {
-        let mut e = engine_with(r#"<main><a href="/a">Alpha link</a><a href="/b">Beta link</a></main>"#);
+        let mut e =
+            engine_with(r#"<main><a href="/a">Alpha link</a><a href="/b">Beta link</a></main>"#);
         e.hint_mode = true;
         let palette = Palette::dark();
         let out = draw(60, 20, |f, a| hint_overlay(f, a, &e, &palette));
@@ -826,15 +1181,16 @@ mod tests {
         for (w, h) in [(1u16, 1u16), (2, 2), (5, 3), (200, 1)] {
             let _ = draw(w, h, |f, a| title_bar(f, a, &e, &palette));
             let _ = draw(w, h, |f, a| content_pane(f, a, &e, &cache, &palette, 0));
-            let _ = draw(w, h, |f, a| inputs_pane(f, a, &e, &palette));
-            let _ = draw(w, h, |f, a| links_pane(f, a, &e, &palette));
+            let _ = draw(w, h, |f, a| inputs_pane(f, a, &e, &palette, 0));
+            let _ = draw(w, h, |f, a| links_pane(f, a, &e, &palette, 0));
             let _ = draw(w, h, |f, a| status_bar(f, a, &e, &palette, 0, 1, 1, ""));
         }
     }
 
     #[test]
     fn cjk_content_does_not_overflow_the_pane() {
-        let e = engine_with("<main><p>这是一个关于所有权的段落，它没有空格，必须正确换行。</p></main>");
+        let e =
+            engine_with("<main><p>这是一个关于所有权的段落，它没有空格，必须正确换行。</p></main>");
         let palette = Palette::dark();
         let mut cache = LayoutCache::new();
         let opts = crate::render::RenderOptions {
@@ -842,8 +1198,10 @@ mod tests {
             direction: sem_core::Direction::Ltr,
             bidi: false,
             show_all: false,
+            image_width: 80,
             max_image_rows: 20,
             images: false,
+            cell_px: crate::render::DEFAULT_CELL_PX,
         };
         cache.layout(e.document().unwrap(), &opts);
         // The invariant that matters is the laid-out width: every row must fit inside the
@@ -862,7 +1220,11 @@ mod tests {
         // And the frame itself stays exactly as wide as the terminal.
         let out = draw(36, 12, |f, a| content_pane(f, a, &e, &cache, &palette, 0));
         for line in out.lines() {
-            assert_eq!(line.chars().count(), 36, "the frame must not wrap: {line:?}");
+            assert_eq!(
+                line.chars().count(),
+                36,
+                "the frame must not wrap: {line:?}"
+            );
         }
     }
 }

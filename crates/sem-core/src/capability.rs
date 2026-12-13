@@ -155,7 +155,10 @@ pub struct Note {
 impl Note {
     #[must_use]
     pub fn new(code: NoteCode, detail: impl AsRef<str>) -> Self {
-        Self { code, detail: SafeText::sanitize(detail) }
+        Self {
+            code,
+            detail: SafeText::sanitize(detail),
+        }
     }
 }
 
@@ -280,7 +283,10 @@ impl CapabilityReport {
             v.push("images as text".into());
         }
         if self.extraction_confidence < 0.6 {
-            v.push(format!("extraction {:.0}%", self.extraction_confidence * 100.0));
+            v.push(format!(
+                "extraction {:.0}%",
+                self.extraction_confidence * 100.0
+            ));
         }
         v
     }
@@ -305,6 +311,16 @@ impl CapabilityReport {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
 
     #[test]

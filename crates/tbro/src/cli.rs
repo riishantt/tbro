@@ -2,7 +2,7 @@
 //!
 //! `--dump` and `--json` matter more than their size suggests: they make the browser
 //! scriptable and pipeable, they are a trivial test harness, and they are a real
-//! differentiator over existing terminal browsers. `sembrowse --dump URL | wc -w` is one
+//! differentiator over existing terminal browsers. `tbro --dump URL | wc -w` is one
 //! of the acceptance criteria (§30.16).
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 /// controls on the right, no ads, no JavaScript, no telemetry.
 #[derive(Debug, Parser)]
 #[command(
-    name = "sembrowse",
+    name = "tbro",
     version,
     about = "A semantic terminal web browser",
     long_about = None,
@@ -178,6 +178,16 @@ impl Cli {
 
 #[cfg(test)]
 mod tests {
+    // Test fixtures are built by string concatenation, where the clarity of `format!`
+    // beats a `fold` with `write!`. Naming is looser here too: `d` for a DOM and `f` for
+    // a form read better in a twenty-line test than in production code.
+    #![allow(
+        clippy::format_collect,
+        clippy::many_single_char_names,
+        clippy::similar_names,
+        clippy::cast_possible_wrap,
+        clippy::cast_sign_loss
+    )]
     use super::*;
     use clap::CommandFactory;
 
@@ -189,47 +199,47 @@ mod tests {
 
     #[test]
     fn a_bare_url_is_accepted() {
-        let cli = Cli::parse_from(["sembrowse", "https://example.test/"]);
+        let cli = Cli::parse_from(["tbro", "https://example.test/"]);
         assert_eq!(cli.url.as_deref(), Some("https://example.test/"));
         assert!(!cli.is_headless());
     }
 
     #[test]
     fn no_arguments_opens_the_home_page() {
-        let cli = Cli::parse_from(["sembrowse"]);
+        let cli = Cli::parse_from(["tbro"]);
         assert!(cli.url.is_none());
         assert!(!cli.is_headless());
     }
 
     #[test]
     fn dump_and_json_are_headless_and_mutually_exclusive() {
-        // §30.16: `sembrowse --dump URL | wc -w`.
-        let cli = Cli::parse_from(["sembrowse", "--dump", "https://a.test/"]);
+        // §30.16: `tbro --dump URL | wc -w`.
+        let cli = Cli::parse_from(["tbro", "--dump", "https://a.test/"]);
         assert!(cli.dump && cli.is_headless());
 
-        assert!(Cli::try_parse_from(["sembrowse", "--dump", "--json", "https://a.test/"]).is_err());
+        assert!(Cli::try_parse_from(["tbro", "--dump", "--json", "https://a.test/"]).is_err());
     }
 
     #[test]
     fn every_output_mode_is_headless() {
         for flag in ["--dump", "--json", "--links", "--forms"] {
-            let cli = Cli::parse_from(["sembrowse", flag, "https://a.test/"]);
+            let cli = Cli::parse_from(["tbro", flag, "https://a.test/"]);
             assert!(cli.is_headless(), "{flag} should not open a terminal");
         }
     }
 
     #[test]
     fn verbosity_maps_to_log_levels() {
-        assert_eq!(Cli::parse_from(["sembrowse"]).log_filter(), "warn");
-        assert_eq!(Cli::parse_from(["sembrowse", "-v"]).log_filter(), "info");
-        assert_eq!(Cli::parse_from(["sembrowse", "-vv"]).log_filter(), "debug");
-        assert_eq!(Cli::parse_from(["sembrowse", "-vvvv"]).log_filter(), "trace");
+        assert_eq!(Cli::parse_from(["tbro"]).log_filter(), "warn");
+        assert_eq!(Cli::parse_from(["tbro", "-v"]).log_filter(), "info");
+        assert_eq!(Cli::parse_from(["tbro", "-vv"]).log_filter(), "debug");
+        assert_eq!(Cli::parse_from(["tbro", "-vvvv"]).log_filter(), "trace");
     }
 
     #[test]
     fn overrides_apply_without_touching_the_file() {
         let cli = Cli::parse_from([
-            "sembrowse",
+            "tbro",
             "--theme",
             "light",
             "--no-images",
@@ -249,7 +259,7 @@ mod tests {
 
     #[test]
     fn private_mode_turns_off_persistence() {
-        let cli = Cli::parse_from(["sembrowse", "--private"]);
+        let cli = Cli::parse_from(["tbro", "--private"]);
         let mut s = sem_config::Settings::default();
         cli.apply_overrides(&mut s);
         assert_eq!(s.cookies, sem_config::CookiePolicy::SessionOnly);
@@ -260,12 +270,21 @@ mod tests {
     #[test]
     fn subcommands_parse() {
         assert!(matches!(
-            Cli::parse_from(["sembrowse", "completions", "bash"]).command,
+            Cli::parse_from(["tbro", "completions", "bash"]).command,
             Some(Commands::Completions { .. })
         ));
-        assert!(matches!(Cli::parse_from(["sembrowse", "man"]).command, Some(Commands::Man)));
-        assert!(matches!(Cli::parse_from(["sembrowse", "config"]).command, Some(Commands::Config)));
-        assert!(matches!(Cli::parse_from(["sembrowse", "paths"]).command, Some(Commands::Paths)));
+        assert!(matches!(
+            Cli::parse_from(["tbro", "man"]).command,
+            Some(Commands::Man)
+        ));
+        assert!(matches!(
+            Cli::parse_from(["tbro", "config"]).command,
+            Some(Commands::Config)
+        ));
+        assert!(matches!(
+            Cli::parse_from(["tbro", "paths"]).command,
+            Some(Commands::Paths)
+        ));
     }
 
     #[test]
